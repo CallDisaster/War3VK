@@ -1,4 +1,10 @@
 #include "d3d9_backend.h"
+#include "../../../src/d3d9/war3/effects/war3_game_sky.h"
+#include "../../../src/d3d9/war3/effects/war3_surface_materials.h"
+#include "rt/geometry_observer.h"
+namespace warvk::rt { int sceneFixture(int,wchar_t**); int deviceTest(int,wchar_t**); }
+namespace warvk::rt { int gameSkyFixture(int,wchar_t**); }
+#include "../../../src/util/util_error.h"
 #include "d3d9_factory.h"
 #include "host_surface_target.h"
 #include "../d3d9_draw_wire.h"
@@ -359,6 +365,7 @@ struct Session {
   // Allocate no GPU owner before the entire initialization preflight accepts.
   std::unique_ptr<dxvkcore::D3D9Factory> factory;
   std::unique_ptr<GPU> gpu;
+  warvk::rt::GeometryObserver* geometry=nullptr; // owned by gpu, fixed after initialize
   GPU::Stats uninitializedStats{};
   const GPU::Stats& stats() const { return gpu?gpu->stats():uninitializedStats; }
   std::array<Entry,d9::MaxResources+1> entries{};
@@ -478,18 +485,29 @@ struct Session {
   // Keep the checked identity at its wire index for both executors. A batch
   // is preflighted as a whole even when its recording switches pipelines.
   std::array<d9::scene::ShadowCaster, GPU::MaxDrawBatch> annotatedCasters{};
-  uint32_t casterMask = 0;
+  uint32_t casterMask = 0, gameSkyMask = 0, materialMask = 0;
+  std::array<uint64_t, GPU::MaxDrawBatch> materialTags{};
   bool inspectAnnotations(uint32_t& waterMask) {
     static_assert(GPU::MaxDrawBatch <= 32 && GPU::MaxFixedDrawBatch <= GPU::MaxDrawBatch);
     casterMask = 0;
     bool bound=true;
     const bool inspectWater = sceneTracker.active && gpu->waterSceneEnabled();
+    const bool actorOnly = gpu->filmActorOnly();
     pendingAnnotations.forEach([&](uint16_t index,uint16_t schema,const uint8_t* data,uint16_t bytes) {
+      if (schema==uint16_t(d9::AnnotationSchema::DrawTag) && sceneTracker.active && gpu->gameSkyEnabled()
+          && dxvk::war3::gamesky::matches(schema,data,bytes))
+        gameSkyMask|=1u<<index;
+      uint32_t materialGeneration=0,materialIndex=0;
+      if (schema==uint16_t(d9::AnnotationSchema::DrawTag) && sceneTracker.active
+          && dxvk::war3::materials::Matches(schema,data,bytes,materialGeneration,materialIndex)) {
+        materialMask|=1u<<index;
+        materialTags[index]=(uint64_t(materialGeneration)<<32)|materialIndex;
+      }
       if(const auto kind=d9::ContentKindOf(schema))bound=bound&&content.index.bound(d9::DecodeContentRef(data),kind);
-      if (inspectWater && schema == uint32_t(d9::AnnotationSchema::ShadowCaster) &&
+      if ((inspectWater || actorOnly) && schema == uint32_t(d9::AnnotationSchema::ShadowCaster) &&
           d9::scene::DecodeShadowCaster(data, bytes, annotatedCasters[index])) {
         casterMask |= 1u << index;
-        if (d9::scene::IsWaterSurfaceRecord(annotatedCasters[index]))
+        if (inspectWater && d9::scene::IsWaterSurfaceRecord(annotatedCasters[index]))
           waterMask |= 1u << index;
       }
     });
@@ -510,13 +528,16 @@ struct Session {
       // The draw itself was accepted; a caster the pass cannot take is
       // counted by the pass, so nothing is left to refuse here.
       try {gpu->addShadowCaster(states[casterIndex],caster,hasAlpha?&alpha:nullptr,effectFrames+1,
-          sceneTracker.generation+1,casterSpans[casterIndex]);}
+          sceneTracker.generation+1,casterSpans[casterIndex],casterIndex);}
       catch(const GPU::ProfileRejected&) {}
     };
     pendingAnnotations.forEach([&](uint16_t index,uint16_t schema,const uint8_t* data,uint16_t bytes) {
       const auto& s=states[index];
       if(index!=last){++annotationRecorder.annotatedDraws;last=index;}
-      if(d9::ContentKindOf(schema))++content.boundRefs;
+      if(d9::ContentKindOf(schema)) {
+        ++content.boundRefs;
+        if (geometry) geometry->content(schema);
+      }
       annotationRecorder.draw(schema,data,bytes,uint32_t(s.primitiveType),s.primitiveCount,s.numVertices,s.startIndex);
       // A caster goes to the pass with its draw's companion record, which
       // follows it (records ascend by draw and schema).
@@ -559,7 +580,7 @@ struct Session {
     return result;
   }
   static bool buffer(d9::Type t){return t==d9::Type::VertexBuffer||t==d9::Type::IndexBuffer;}
-  bool resolveDraw(const d9::DrawCommand& command,GPU::DrawState& state,bool fixed=false) {
+  bool resolveDraw(const d9::DrawCommand& command,GPU::DrawState& state,bool fixed=false,uint32_t index=0) {
     const auto& refs=command.resources;
     auto vb=find(refs[0],d9::Type::VertexBuffer),ib=find(refs[1],d9::Type::IndexBuffer),t=find(refs[2],d9::Type::Texture);
     auto vs=find(refs[3],d9::Type::VertexShader),ps=find(refs[4],d9::Type::PixelShader),d=find(refs[5],d9::Type::Declaration);
@@ -568,7 +589,11 @@ struct Session {
       ||(refs[3].id?!vs:(!fixed||refs[3].generation!=0))
       ||(refs[4].id?!ps:(!fixed||refs[4].generation!=0))
       ||(refs[1].id?(!ib||!ib->initializedPrefix):refs[1].generation!=0))return false;
-    state=command.state;state.vertexBuffer=vb->slot;state.indexBuffer=ib?ib->slot:0;
+    state=command.state;
+    state.gameSkybox=(gameSkyMask & (1u<<index))!=0;
+    state.surfaceMaterial=(materialMask & (1u<<index))?materialTags[index]:0;
+    state.filmActorHandle=(casterMask & (1u<<index))?annotatedCasters[index].objectHandle:0;
+    state.vertexBuffer=vb->slot;state.indexBuffer=ib?ib->slot:0;
     state.texture=t?t->slot:0;state.vertexShader=vs?vs->slot:0;state.pixelShader=ps?ps->slot:0;state.declaration=d->slot;
     for(uint32_t i=0;i<d9::AdditionalTextureStages;++i) {
       const auto ref=textureStages.textures[i];
@@ -593,6 +618,7 @@ struct Session {
     return 0;
   }
   HRESULT apply(const d9::Header& h,const uint8_t* payload,d9::Packet& result,uint32_t& resultBytes){
+    if (geometry) geometry->command(h.payloadBytes);
     resultBytes=0;
     // Annotations bind only to the very next message, which must be the draw
     // message they declared. Anything else is refused and drops them.
@@ -604,6 +630,9 @@ struct Session {
     // A draw is refused whole when one of its records names content that is
     // not there: the executor never sees a dangling reference.
     uint32_t waterMask = 0;
+    gameSkyMask = 0;
+    casterMask = 0;
+    materialMask = 0;
     if(annotated&&!inspectAnnotations(waterMask)){++content.refusedRefs;return D3DERR_INVALIDCALL;}
     // Keep the actual dispatcher safe for direct CPU tests as well as decoded
     // wire packets. No malformed identity or payload reaches a backend call.
@@ -664,7 +693,7 @@ struct Session {
           std::fflush(stdout);
           presentedReadback=init.profile==d9::PresentationProfile::IsolatedPresenterReadback;
           if(!factory)factory=std::make_unique<dxvkcore::D3D9Factory>();
-          gpu=std::make_unique<GPU>();++backendCalls;
+          gpu=std::make_unique<GPU>(GPU::gameSkyOptions(peerProcess,peerPid));++backendCalls;
           gpu->initialize(init.width,init.height,window,peerPid,thread,marker.c_str(),presentedReadback,peerProcess,surfaceMode,factory.get(),
             init.opaque,init.interval);
           presenterWindow=window;
@@ -678,9 +707,11 @@ struct Session {
             d9::NameJson(d9::CurrentDesktop()).c_str(),d9::NameJson(d9::InputDesktop()).c_str());
           std::fflush(stdout);
           if(!factory)factory=std::make_unique<dxvkcore::D3D9Factory>();
-          gpu=std::make_unique<GPU>();++backendCalls;
+          gpu=std::make_unique<GPU>(GPU::gameSkyOptions(peerProcess,peerPid));++backendCalls;
           gpu->initialize(init.width,init.height,nullptr,0,0,nullptr,false,nullptr,surface::Mode::Peer,factory.get(),init.opaque,0);
         }
+        geometry=gpu->geometryObserver();
+        if (geometry) geometry->peer=peerProcess;
         targetWidth=init.width;targetHeight=init.height;
         retainContent=init.retainContent;annotations=init.annotations;fixedDelta=init.fixedDelta;
         asyncResources=init.asyncResources;initialized=true;break;
@@ -860,7 +891,7 @@ struct Session {
         for(uint32_t i=0;i<count;++i) {
           d9::DrawCommand command;
           if(!d9::DecodeDraw(payload+i*d9::DrawBytes,d9::DrawBytes,command))return D3DERR_INVALIDCALL;
-          if(!resolveDraw(command,states[i]))return D3DERR_INVALIDCALL;
+          if(!resolveDraw(command,states[i],false,i))return D3DERR_INVALIDCALL;
         }
         if(admissionProfile)admission.batchDecodeNs+=ElapsedNs(decodeBegin);
         ++backendCalls;
@@ -886,7 +917,7 @@ struct Session {
           // previous record (d3d9_ff_fast_decode.h).
           return (fastDecode?fixedDecoder.decode(bytes,command,fixedBatchFixed[i])
               :d9::DecodeFixedDraw(bytes,d9::FixedDrawBytes,command,fixedBatchFixed[i]))
-            &&resolveDraw(command,fixedBatchStates[i],true);
+            &&resolveDraw(command,fixedBatchStates[i],true,i);
         };
         if(delta) {
           const auto status=d9::StageFixedDeltaBatch(h,payload,stage);
@@ -925,10 +956,17 @@ struct Session {
         if(sceneStopped){++sceneRecordsIgnored;break;}
         // Effects go between the completed world scene and whatever follows
         // it, once. Anywhere else the marker is refused and nothing runs.
-        const bool insert=h.args[0]==uint32_t(d9::Stage::BeforeUi)&&(scenePacket.effects()||shadowPacket.work());
+        const bool effects=h.args[0]==uint32_t(d9::Stage::BeforeUi)&&(scenePacket.effects()||shadowPacket.work());
+        const bool insert=effects || (h.args[0]==uint32_t(d9::Stage::BeforeUi) && gpu->cinematicEnabled());
         if(insert&&!sceneTracker.canInsertBeforeUi()){++effectInsertionsRefused;return D3DERR_INVALIDCALL;}
         if(!sceneTracker.mark(h.args[0],gpu->stats().draws))return D3DERR_INVALIDCALL;
-        if (h.args[0] == uint32_t(d9::Stage::WorldSceneEnter)) gpu->beginWaterScene();
+        if (h.args[0] == uint32_t(d9::Stage::WorldSceneEnter)) {
+          if (geometry) gpu->beginGeometryScene(sceneTracker.generation+1);
+          gpu->beginWaterScene(shadowPacket);
+        }
+        if (geometry && h.args[0]==uint32_t(d9::Stage::WorldSceneExit)) geometry->endWorld();
+        if (geometry && !insert && h.args[0]==uint32_t(d9::Stage::BeforeUi) && sceneTracker.canInsertBeforeUi())
+          geometry->finish(0,gpu->stats().presentAttempts+1,targetWidth,targetHeight,scenePacket,shadowPacket,{});
         if(insert) {
           ++backendCalls;
           GPU::BeforeUiOutcome outcome;
@@ -1190,6 +1228,13 @@ static void AdoptPeerDpiAwareness(HANDLE peer){
   std::fflush(stderr);
 }
 int wmain(int argc,wchar_t**argv){
+  if (argc>1 && std::wstring_view(argv[1])==L"--game-sky-fixture") return warvk::rt::gameSkyFixture(argc,argv);
+  if (argc>1 && std::wstring_view(argv[1])==L"--rt-device-test") return warvk::rt::deviceTest(argc,argv);
+  if (argc>1 && (std::wstring_view(argv[1])==L"--rt-film-fixture" || std::wstring_view(argv[1])==L"--rt-scene-test" ||
+                 std::wstring_view(argv[1])==L"--rt-depth-fixture" || std::wstring_view(argv[1])==L"--rt-ownership-fixture" ||
+                 std::wstring_view(argv[1])==L"--rt-registration-fixture" ||
+                 std::wstring_view(argv[1])==L"--rt-catalog-water-fixture" ||
+                 std::wstring_view(argv[1])==L"--rt-actor-shadow-fixture")) return warvk::rt::sceneFixture(argc,argv);
   const auto processStart=GetTickCount64();
   // Exit-delay measurement: registered after every static constructor, so
   // the CRT's exit runs it first; keep the TLS callback referenced.
@@ -1658,6 +1703,7 @@ int wmain(int argc,wchar_t**argv){
     (void)session.release();
     std::fprintf(stderr,"D3D9 host transport: fault=%s stage=%s win32=%lu\n",lab::FaultName(e.fault),lab::StageName(e.stage),e.win32);
     std::fprintf(stderr,"D3D9 host failure: %s\n",e.what());SelfFailStop(processStart);}
+  catch(const dxvk::DxvkError& e){reportFailedAccounts();(void)session.release();std::fprintf(stderr,"D3D9 host graphics failure: %s\n",e.message().c_str());SelfFailStop(processStart);}
   catch(const std::exception&e){reportFailedAccounts();(void)session.release();std::fprintf(stderr,"D3D9 host failure: %s\n",e.what());SelfFailStop(processStart);}
   catch(...){reportFailedAccounts();(void)session.release();std::fprintf(stderr,"D3D9 host failure: unknown exception\n");SelfFailStop(processStart);}
 }

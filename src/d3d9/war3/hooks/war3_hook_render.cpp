@@ -1,3 +1,4 @@
+#include "../tools/war3_live_link.h"
 #include "war3_hook_render.h"
 #include "../tools/war3_data_collection_tree.h"
 #include "war3_hook_address_book.h"
@@ -2866,6 +2867,24 @@ int __fastcall Hook_WorldDispatch(void *thisPtr, void *edx, int stage, int a3,
   }
 
   TryNativeSemanticWorldStageValidation(stage, a3, a4, a5);
+  // Observe the D3D transforms immediately after the main terrain stage.
+  // Proxy mode has its own frame-final selected world camera and no in-process device.
+  if (a5 == 0 && stage == 1 && dxvk::war3::tools::livelink::enabled()) {
+    dxvk::war3::RunWithActiveDevice([](auto& device) {
+      D3DMATRIX view{}, projection{};
+      D3DVIEWPORT9 viewport{};
+      D3DDEVICE_CREATION_PARAMETERS creation{};
+      RECT window{};
+      if (SUCCEEDED(device.GetViewport(&viewport)) && viewport.Width && viewport.Height &&
+          SUCCEEDED(device.GetTransform(D3DTS_VIEW, &view)) &&
+          SUCCEEDED(device.GetTransform(D3DTS_PROJECTION, &projection)) &&
+          std::abs(std::abs(projection._34)-1.0f) < 0.001f && std::abs(projection._44) < 0.001f &&
+          SUCCEEDED(device.GetCreationParameters(&creation)) && GetClientRect(creation.hFocusWindow, &window)) {
+        dxvk::war3::tools::livelink::publish(&view._11, &projection._11,
+            viewport.X, viewport.Y, viewport.Width, viewport.Height, window.right-window.left, window.bottom-window.top);
+      }
+    });
+  }
   TryWarVkLightningWorldStageDraw(stage, a5);
 
   War3RenderState::OnStageExit(stage);

@@ -1,0 +1,31 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=1) uniform texture2D source;
+layout(std140,binding=3) uniform Bloom {vec4 params;};
+layout(rgba16f,binding=8) writeonly uniform image2D blurred;
+
+// Compact radial point spread at two scales. A single reduced texel can contain
+// the entire solar disc, so reconstruct an actual footprint around its centre.
+vec3 spread(vec2 uv,int level){
+    ivec2 size=textureSize(source,level);
+    vec2 pos=uv*size-.5;
+    ivec2 nearest=ivec2(floor(pos+.5));
+    float total=0.;vec3 sum=vec3(0);
+    for(int y=-5;y<=5;y++)for(int x=-5;x<=5;x++){
+        ivec2 p=nearest+ivec2(x,y);
+        vec2 d=pos-vec2(p);
+        float t=max(1.-dot(d,d)/25.,0.);
+        float w=t*t*t*t;
+        sum+=w*texelFetch(source,clamp(p,ivec2(0),size-1),level).rgb;
+        total+=w;
+    }
+    return sum/total;
+}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),sz=imageSize(blurred);
+    if(any(greaterThanEqual(p,sz)))return;
+    vec2 uv=(p+.5)/sz;
+    vec3 glow=mix(spread(uv,min(2,int(params.y))),spread(uv,min(4,int(params.y))),.12);
+    imageStore(blurred,p,vec4(glow,0));
+}

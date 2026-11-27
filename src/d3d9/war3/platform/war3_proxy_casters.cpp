@@ -11,6 +11,7 @@
 #include "../state/war3_render_state.h"
 #include "../effects/war3_shadow_scene.h"
 #include "../render/war3_current_draw_contract.h"
+#include "../render/war3_shadow_replay_validation.h"
 #include "../render/war3_render_objects.h"
 #include "../render/war3_render_state.h"
 #include "../render/war3_shadow_producer_policy.h"
@@ -58,6 +59,13 @@ struct State {
 };
 
 State c;
+struct FailedVertexUpload {
+  IDirect3DVertexBuffer9* buffer = nullptr;
+  UINT bytes = 0;
+  bool provisional = false;
+  State before{};
+};
+thread_local FailedVertexUpload upload;
 
 void Skip(CasterSkip why) { ++c.status.skipped[uint32_t(why)]; }
 
@@ -674,6 +682,20 @@ void CastersBeginFrame(const War3RenderSettings& settings) {
 
 bool CastersWanted() { return c.wanted; }
 
+void BeginOversizeVertexDraw(IDirect3DVertexBuffer9* buffer, UINT bytes) {
+  upload.buffer = buffer;
+  upload.bytes = bytes;
+  upload.provisional = false;
+}
+
+void EndOversizeVertexDraw(HRESULT result) {
+  if (render::RestoreFrontRefusedCaster(upload.provisional, result == D3DERR_INVALIDCALL, c, upload.before)) {
+    Skip(CasterSkip::FrontRefused);
+  }
+  upload.buffer = nullptr;
+  upload.provisional = false;
+}
+
 HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   if (!c.wanted)
     return S_FALSE;
@@ -823,6 +845,7 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   }
 
   // ---- what the host can replay -------------------------------------------------
+  bool impossibleIndices = false, failedVertexUpload = false;
   Layout layout;
   IDirect3DVertexBuffer9* vertices = nullptr;
   IDirect3DIndexBuffer9* indices = nullptr;
@@ -843,6 +866,13 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
                    indexDesc.Format == D3DFMT_INDEX16;
       vertexDynamic = (vertexDesc.Usage & D3DUSAGE_DYNAMIC) != 0u;
       indexDynamic = (indexDesc.Usage & D3DUSAGE_DYNAMIC) != 0u;
+      if (replayable) {
+        impossibleIndices = render::ProxyIndexUploadExceedsBuffer(indexDynamic, facts.startIndex,
+            facts.primitiveCount, indexDesc.Size);
+        failedVertexUpload = render::MatchesProxyVertexUpload(vertexDynamic && vertices == upload.buffer,
+            facts.baseVertexIndex, facts.minVertexIndex, streamOffset, facts.numVertices, stride,
+            upload.bytes, vertexDesc.Size);
+      }
     }
     if (vertices != nullptr)
       vertices->Release();
@@ -959,6 +989,15 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   }
   const auto sizes = scene::CasterCopySizes::forDraw(vertexDynamic ? facts.numVertices : 0u, alphaTest,
       indexDynamic ? facts.primitiveCount * 3u : 0u, 2u);
+  if (impossibleIndices) {
+    Skip(CasterSkip::FrontRefused);
+    return S_FALSE;
+  }
+  // A declared span may include unused vertices. Await the actual indexed draw.
+  if (failedVertexUpload) {
+    upload.before = c;
+    upload.provisional = true;
+  }
   if (!c.pool.wants(sizes, scene::CasterFrameRecordLimit)) {
     Skip(CasterSkip::Budget);
     if (c.pool.omitted == 1u)
@@ -1001,8 +1040,10 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
 
   HRESULT hr = AnnotateNextDraw(scene::ShadowCasterSchema, scene::EncodeShadowCaster(record).data(),
                                 scene::ShadowCasterBytes);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    upload.provisional = false;
     return hr;
+  }
   c.frameCounts.admittedBytes = uint32_t(std::min<uint64_t>(c.pool.demand.frameBytes, UINT32_MAX));
   ++c.sent;
   ++c.status.sent;
@@ -1061,8 +1102,10 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
     alpha.texcoord = 0u;
     hr = AnnotateNextDraw(scene::ShadowCasterAlphaSchema, scene::EncodeShadowCasterAlpha(alpha).data(),
                           scene::ShadowCasterAlphaBytes);
-    if (FAILED(hr))
+    if (FAILED(hr)) {
+      upload.provisional = false;
       return hr;
+    }
     ++c.status.alpha;
   }
   return S_OK;

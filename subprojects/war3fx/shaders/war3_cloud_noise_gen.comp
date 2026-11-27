@@ -1,0 +1,158 @@
+#version 450
+// Realistic Mountaintop Sunrise Atmospheric Fluid Noise Generator (v8 — Gurre-Lieder Master)
+// ZERO marshmallow Worley bubbles! Built specifically for real alpine meteorology:
+//   baseNoise   (128^3 RGBA16F):
+//     R = 5-octave domain-warped fluid Perlin FBM (organic turbulent altocumulus / stratus body)
+//     G = Ridged silky laminar mist-wave crest field (flowing mountaintop sea-of-clouds swells!)
+//     B = High-frequency shredded wispy vapor turbulence (ragged backlit burning-sky fringes!)
+//     A = Smooth 3D curl-advection warp field
+//   detailNoise ( 32^3 RGBA16F):
+//     R = Fine multi-octave Perlin wispy detail
+//     G = Shredded high-frequency filament erosion (crisp ragged fire-cloud edges)
+//     B = Horizontally wind-sheared laminar stratus mist bands
+//     A = Fine 3D curl offset
+//   weatherMap  (512^2 RGBA16F, 100% seamlessly periodic via perlin3v):
+//     R = Lower cloud-sea sweeping laminar mist rivers & swells
+//     G = Lower mist-wave undulating crest height
+//     B = Upper burning-sky (火烧云) broken altocumulus cloud deck mask with open glowing sky rifts
+//     A = Macro wind-curl domain warp field
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+layout(binding = 8, rgba16f) writeonly uniform image3D baseNoise;
+layout(binding = 9, rgba16f) writeonly uniform image3D detailNoise;
+layout(binding = 10, rgba16f) writeonly uniform image2D weatherMap;
+
+uvec3 hash3(uvec3 p) {
+    p = p * 1664525u + 1013904223u;
+    p.x += p.y * p.z;
+    p.y += p.z * p.x;
+    p.z += p.x * p.y;
+    p ^= (p >> 16u);
+    p.x += p.y * p.z;
+    p.y += p.z * p.x;
+    p.z += p.x * p.y;
+    return p;
+}
+
+vec3 cellRand3(vec3 id, vec3 period) {
+    vec3 w = mod(mod(id, period) + period, period);
+    return vec3(hash3(uvec3(w))) / 4294967295.0;
+}
+
+// Anisotropically tileable 3D Perlin noise: wraps each axis by its own exact integer period (ZERO seams!)
+float perlin3v(vec3 p, vec3 period) {
+    vec3 b = floor(p);
+    vec3 f = fract(p);
+    vec3 w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float sum = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec3 k = vec3(float(i & 1), float((i >> 1) & 1), float((i >> 2) & 1));
+        vec3 g = normalize(cellRand3(b + k, period) * 2.0 - 1.0 + vec3(1e-5));
+        vec3 t = mix(1.0 - w, w, k);
+        sum += dot(g, f - k) * t.x * t.y * t.z;
+    }
+    return clamp(0.5 + 0.65 * sum, 0.0, 1.0);
+}
+
+float perlinFbm3v(vec3 uv, vec3 basePeriod, int octaves) {
+    float v = 0.0;
+    float amp = 0.52;
+    float norm = 0.0;
+    vec3 freq = basePeriod;
+    for (int o = 0; o < octaves; o++) {
+        v += amp * perlin3v(uv * freq, freq);
+        norm += amp;
+        freq *= 2.0;
+        amp *= 0.50;
+    }
+    return clamp(v / max(norm, 1e-5), 0.0, 1.0);
+}
+
+float ridgedFbm3v(vec3 uv, vec3 basePeriod, int octaves) {
+    float v = 0.0;
+    float amp = 0.54;
+    float norm = 0.0;
+    vec3 freq = basePeriod;
+    for (int o = 0; o < octaves; o++) {
+        float n = perlin3v(uv * freq, freq);
+        float ridge = 1.0 - abs(n * 2.0 - 1.0);
+        ridge = ridge * ridge;
+        v += amp * ridge;
+        norm += amp;
+        freq *= 2.0;
+        amp *= 0.48;
+    }
+    return clamp(v / max(norm, 1e-5), 0.0, 1.0);
+}
+
+void main() {
+    ivec3 p = ivec3(gl_GlobalInvocationID);
+
+    // 1. Base 128^3 Fluid Cloud Volume (domain-warped laminar stratus & ragged altocumulus!)
+    if (all(lessThan(p, imageSize(baseNoise)))) {
+        vec3 uv = (vec3(p) + 0.5) / vec3(imageSize(baseNoise));
+        float wx = perlin3v(uv * vec3(4.0, 4.0, 4.0) + vec3(0.11, 0.27, 0.43), vec3(4.0)) - 0.5;
+        float wy = perlin3v(uv * vec3(4.0, 4.0, 4.0) + vec3(0.67, 0.13, 0.89), vec3(4.0)) - 0.5;
+        float wz = perlin3v(uv * vec3(4.0, 4.0, 4.0) + vec3(0.31, 0.79, 0.17), vec3(4.0)) - 0.5;
+        vec3 wuv = uv + vec3(wx, wy, wz) * 0.11;
+
+        float bodyFbm = perlinFbm3v(wuv, vec3(4.0, 4.0, 4.0), 5);
+        // Stretched fluid ridge wave for flowing laminar mountaintop cloud-sea swells
+        float silkWave = ridgedFbm3v(wuv + vec3(wy * 0.06, -wx * 0.06, 0.0), vec3(4.0, 2.0, 4.0), 4);
+        // Shredded high-frequency wisps for ragged backlit fire-cloud fringes
+        float shred = perlinFbm3v(uv + vec3(wx, wy, wz) * 0.06, vec3(8.0, 8.0, 8.0), 3);
+        float curlVal = clamp(0.5 + wx * 0.95, 0.0, 1.0);
+
+        imageStore(baseNoise, p, vec4(bodyFbm, silkWave, shred, curlVal));
+    }
+
+    // 2. Detail 32^3 Fine Gossamer Wisps & Wind-Sheared Mist Filaments
+    if (all(lessThan(p, imageSize(detailNoise)))) {
+        vec3 uv = (vec3(p) + 0.5) / vec3(imageSize(detailNoise));
+        float wisp = perlinFbm3v(uv, vec3(4.0, 4.0, 4.0), 3);
+        float fineShred = ridgedFbm3v(uv + vec3(0.23, 0.41, 0.17), vec3(6.0, 6.0, 6.0), 3);
+        float laminar = perlinFbm3v(uv, vec3(8.0, 3.0, 6.0), 3);
+        float curl = perlin3v(uv * vec3(4.0), vec3(4.0));
+        imageStore(detailNoise, p, vec4(wisp, fineShred, laminar, curl));
+    }
+
+    // 3. Weather 512^2 Seamless Macro Mist-Sea Rivers & Burning-Sky Altocumulus Canopy
+    if (p.z == 0) {
+        vec2 invSz = 1.0 / vec2(imageSize(weatherMap));
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                ivec2 q = p.xy * 4 + ivec2(x, y);
+                vec2 uv2 = (vec2(q) + 0.5) * invSz;
+
+                // Fluid wind-shear curl warp
+                float wx = perlin3v(vec3(uv2 * vec2(3.0, 3.0), 0.17), vec3(3.0, 3.0, 3.0)) - 0.5;
+                float wy = perlin3v(vec3(uv2 * vec2(3.0, 3.0), 0.73), vec3(3.0, 3.0, 3.0)) - 0.5;
+                vec2 flowUv = uv2 + vec2(wx * 0.14, wy * 0.18);
+
+                // R: Sweeping laminar mist-sea ocean swells (stretched horizontally across the vista!)
+                float swell = perlin3v(vec3(flowUv * vec2(5.0, 2.0), 0.29), vec3(5.0, 2.0, 5.0)) * 0.52
+                            + perlin3v(vec3(flowUv * vec2(10.0, 4.0), 0.41), vec3(10.0, 4.0, 10.0)) * 0.30
+                            + perlin3v(vec3(flowUv * vec2(20.0, 8.0), 0.63), vec3(20.0, 8.0, 20.0)) * 0.18;
+                float mistRiver = smoothstep(0.16, 0.84, swell);
+
+                // G: Rolling silk mist ridge crests (sweeping graceful wave crests like Photo 2!)
+                float waveRidge = 1.0 - abs(perlin3v(vec3((uv2 + vec2(wx * 0.10, wy * 0.14)) * vec2(6.0, 3.0), 0.52), vec3(6.0, 3.0, 6.0)) * 2.0 - 1.0);
+                float waveRidge2 = 1.0 - abs(perlin3v(vec3(flowUv * vec2(12.0, 6.0), 0.19), vec3(12.0, 6.0, 12.0)) * 2.0 - 1.0);
+                float mistCrest = clamp(waveRidge * 0.62 + waveRidge2 * 0.38, 0.0, 1.0);
+
+                // B: Upper Burning-Sky (火烧云) dramatic broken stratocumulus / altocumulus canopy!
+                //    Large turbulent sheets with bright ragged sky breaks between heavy cloud banks!
+                vec2 skyWarp = uv2 + vec2(wx * 0.18, wy * 0.12);
+                float altMacro = perlin3v(vec3(skyWarp * vec2(4.0, 2.0), 0.37), vec3(4.0, 2.0, 4.0)) * 0.48
+                               + perlin3v(vec3(skyWarp * vec2(8.0, 4.0), 0.61), vec3(8.0, 4.0, 8.0)) * 0.28
+                               + perlin3v(vec3(skyWarp * vec2(16.0, 8.0), 0.83), vec3(16.0, 8.0, 16.0)) * 0.16
+                               + perlin3v(vec3(skyWarp * vec2(32.0, 16.0), 0.11), vec3(32.0, 16.0, 32.0)) * 0.08;
+                float altShred = perlin3v(vec3(uv2 * vec2(12.0, 12.0) + vec2(wy, -wx) * 1.4, 0.47), vec3(12.0));
+                float burningDeck = clamp(altMacro * 0.82 + altShred * 0.28 - 0.05, 0.0, 1.0);
+
+                float warpField = clamp(0.5 + wx * 0.9, 0.0, 1.0);
+                imageStore(weatherMap, q, vec4(mistRiver, mistCrest, burningDeck, warpField));
+            }
+        }
+    }
+}

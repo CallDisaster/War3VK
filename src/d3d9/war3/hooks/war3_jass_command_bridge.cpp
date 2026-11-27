@@ -2163,7 +2163,7 @@ JassFixedCameraTestResult SetJassFixedCameraForTest(
   return result;
 }
 
-JassCameraSnapshotTestResult SnapshotJassCameraForTest() {
+JassCameraSnapshotTestResult SnapshotJassCamera(bool includeNear) {
   JassCameraSnapshotTestResult result = {};
   TryInstallJassCommandBridge("camera-snapshot-test");
   std::lock_guard<std::mutex> lock(s_internalTestNativeMutex);
@@ -2182,6 +2182,13 @@ JassCameraSnapshotTestResult SnapshotJassCameraForTest() {
     }
   }
 
+  if (includeNear) {
+    const auto field = natives.convert(7);
+    if (!field || !std::isfinite(result.nearZ = DecodeJassRealReturn(natives.getField(field)))) {
+      result.error = "near plane unavailable";
+      return result;
+    }
+  }
   result.targetX = DecodeJassRealReturn(natives.getTargetX());
   result.targetY = DecodeJassRealReturn(natives.getTargetY());
   result.targetZ = DecodeJassRealReturn(natives.getTargetZ());
@@ -2222,7 +2229,7 @@ JassCameraSnapshotTestResult SnapshotJassCameraForTest() {
   return result;
 }
 
-JassCameraApplyTestResult ApplyJassCameraForTest(
+JassCameraApplyTestResult ApplyJassCamera(
     float targetX, float targetY, float targetDistance, float angleOfAttack,
     float rotation, float fieldOfView, float farZ, float roll, float zOffset,
     float duration, bool quickPosition) {

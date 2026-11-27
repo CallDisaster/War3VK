@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WarVK sparse cinematic timeline",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "t": {"type": "number"},
+      "lighting": {"$ref": "cinematic_config.schema.json#/$defs/lighting"},
+      "camera": {"$ref": "cinematic_config.schema.json#/$defs/camera"},
+      "sun": {"$ref": "cinematic_config.schema.json#/$defs/sun"},
+      "moon": {"$ref": "cinematic_config.schema.json#/$defs/moon"},
+      "stars": {"$ref": "cinematic_config.schema.json#/$defs/stars"},
+      "atmosphere": {"$ref": "cinematic_config.schema.json#/$defs/atmosphere"},
+      "clouds": {"$ref": "cinematic_config.schema.json#/$defs/clouds"},
+      "volumetric": {"$ref": "cinematic_config.schema.json#/$defs/volumetric"},
+      "grade": {"$ref": "cinematic_config.schema.json#/$defs/grade"}
+    },
+    "required": ["t"]
+  }
+}

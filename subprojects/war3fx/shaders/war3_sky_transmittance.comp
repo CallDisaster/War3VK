@@ -1,0 +1,19 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=8,rgba16f) writeonly uniform image2D resultLut;
+// Each texel maps an observer height and solar zenith angle to RGB transmission.
+// Integrating extinction in kilometres gives the same dawn tint to the dome,
+// cloud samples, metallic surfaces and water reflections.
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    vec2 uv=(p+.5)/vec2(imageSize(resultLut)); float r=groundRadius+100.0*uv.y*uv.y, mu=2.0*uv.x-1.0;
+    float ground=boundary(r,mu,groundRadius,true);
+    float ds=pathLength(r,mu)/48.0; vec3 tau=vec3(0);
+    for(int i=0;i<48;i++) {
+        float t=(float(i)+.5)*ds; vec3 ray,mie,ext;
+        medium(sqrt(r*r+t*t+2.0*r*t*mu)-groundRadius,ray,mie,ext); tau+=ext*ds;
+    }
+    imageStore(resultLut,p,vec4(ground>0.0?vec3(0):exp(-tau),1));
+}

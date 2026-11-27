@@ -166,6 +166,12 @@ int main() {
   // batch rather than granting permission to submit the valid prefix.
   War3ShadowReplayValidationInput batchInputs[2] = {
       ValidIndexed(), ValidIndexed()};
+  assert(!ProxyIndexUploadExceedsBuffer(true, 0, 16384, 98304));
+  assert(ProxyIndexUploadExceedsBuffer(true, 0, 16385, 98304));
+  assert(!ProxyIndexUploadExceedsBuffer(true, 0, 21000, 196608));
+  assert(ProxyIndexUploadExceedsBuffer(true, UINT32_MAX, 1, 98304));
+  const size_t required = ProxyIndexUploadExceedsBuffer(true, 0, 21000, 98304) ? 1 : 2;
+  assert(ValidateWar3ShadowReplayBatch(batchInputs, required).validatedCount == 1);
   auto batch = ValidateWar3ShadowReplayBatch(batchInputs, 2u);
   assert(batch);
   assert(batch.validatedCount == 2u);

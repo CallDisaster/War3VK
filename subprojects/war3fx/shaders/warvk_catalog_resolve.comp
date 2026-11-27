@@ -1,0 +1,22 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "warvk_spectral.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=5) uniform texture3D partialXYZ;
+layout(rgba32f,binding=8) writeonly uniform image2D skyView;
+layout(rgba32f,binding=9) writeonly uniform image2D absoluteXYZ;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(skyView))))return;
+    vec3 xyz=vec3(0);
+    for(int i=0;i<groups();i++)xyz+=texelFetch(sampler3D(partialXYZ,linearSampler),ivec3(p,i),0).rgb;
+    float directLux=0.;
+    if(all(equal(p,ivec2(0)))){
+        float h=clamp(cinema.altitude.x+(cinema.eyeTime.z-cinema.altitude.y)*cinema.altitude.z,groundH()+.0001,99.99);
+        for(int g=0;g<groups();g++){vec4 tr=directT(coefficients(g),h,cinema.sun.z);
+            for(int j=0;j<4;j++)directLux+=xyzWeight(4*g+j).y*tr[j]*max(0.,cinema.sun.z);
+        }
+    }
+    imageStore(absoluteXYZ,p,vec4(xyz,directLux));
+    imageStore(skyView,p,vec4((linearRGB(xyz)+atm.camera.z)*atm.camera.x,1));
+}

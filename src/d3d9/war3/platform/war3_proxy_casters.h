@@ -52,6 +52,7 @@ enum class CasterSkip : uint32_t {
   AlphaPayload,      // alpha-tested, without a texture or stream-0 float2 coordinates
   Marker,            // a small anonymous marker below the ground
   Budget,            // the caster record count cap is used up
+  FrontRefused,
   Count,
 };
 
@@ -93,6 +94,10 @@ bool CastersWanted();
 // A world draw, before it is sent. S_OK: its records were written. S_FALSE:
 // not a caster. A failure is the front end's refusal of a record.
 HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts);
+
+// Only active while the original indexed draw following an oversized VB Lock runs.
+void BeginOversizeVertexDraw(IDirect3DVertexBuffer9* buffer, UINT bytes);
+void EndOversizeVertexDraw(HRESULT result);
 
 // The frame's account for its ShadowFrame record: the records sent, and the
 // casters left out by the record count cap.

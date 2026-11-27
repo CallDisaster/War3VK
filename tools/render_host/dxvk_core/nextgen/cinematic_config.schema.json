@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WarVK cinematic session",
+  "type": "object",
+  "properties": {
+    "enabled": {"type": "boolean", "default": false},
+    "scene": {"type": "string", "default": "cinematic_scene.json"},
+    "timeline": {"type": "string", "default": "cinematic_timeline.json"},
+    "shaderSourceDir": {"type": "string"},
+    "glslangValidator": {"type": "string"},
+    "shaderHotReload": {"type": "boolean", "default": false},
+    "stageATimers": {"type": "boolean", "default": false, "description": "Write per-captured-view CPU and GPU timing to rt_film_timing.jsonl in the capture directory."},
+    "nativeActorOnly": {"type": "boolean", "default": false},
+    "hideUiOverlay": {"type": "boolean", "default": false},
+    "scrubTime": {"type": "number", "default": -1},
+    "rayTracedDirect": {"type": "boolean", "default": false, "description": "Request set lighting at host device creation."},
+    "lighting": {"$ref": "#/$defs/lighting"},
+    "camera": {"$ref": "#/$defs/camera"},
+    "sun": {"$ref": "#/$defs/sun"},
+    "moon": {"$ref": "#/$defs/moon"},
+    "stars": {"$ref": "#/$defs/stars"},
+    "atmosphere": {"$ref": "#/$defs/atmosphere"},
+    "clouds": {"$ref": "#/$defs/clouds"},
+    "summitMist": {"$ref": "#/$defs/summitMist"},
+    "volumetric": {"$ref": "#/$defs/volumetric"},
+    "grade": {"$ref": "#/$defs/grade"},
+    "capture": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "actorClock": {"type": "boolean", "default": false},
+        "actorWriteTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 60000, "default": 5000},
+        "actorWaitTimeoutMs": {"type": "integer", "minimum": 100, "maximum": 120000, "default": 45000},
+        "verifyFinite": {"type": "boolean", "default": false},
+        "outputDir": {"type": "string", "default": "capture"},
+        "fps": {"type": "number", "minimum": 1, "maximum": 1000, "default": 60},
+        "startTime": {"type": "number", "default": 0},
+        "endTime": {"type": "number", "default": 0},
+        "maxFrames": {"type": "number", "minimum": 0, "maximum": 10000000, "default": 0},
+        "warmupFrames": {"type": "number", "minimum": 0, "maximum": 600, "default": 4},
+        "beforeUi": {"const": true, "default": true}
+      }
+    }
+  },
+  "$defs": {
+    "lighting": {
+      "type": "object",
+      "properties": {
+        "term": {"enum": ["all", "sun", "fires", "skyDiffuse", "skySpecular", "bounce", "emission", "sky", "d2Fill", "shadowCost", "nearestCost", "d2Specular"], "default": "all"},
+        "writeTerm": {"type": "boolean", "default": true, "description": "Write the selected film term as an ungraded PNG beside the capture."},
+        "samples": {"type": "integer", "minimum": 1, "maximum": 8192, "default": 96, "description": "Quadrature samples per lobe. At 1024 or more the integrator uses the unfiltered reference path."},
+        "skyScale": {"type": "number", "minimum": 0, "maximum": 1000, "default": 1},
+        "skySpecularScale": {"type": "number", "minimum": 0, "maximum": 1000, "default": 1},
+        "bounceScale": {"type": "number", "minimum": 0, "maximum": 1000, "default": 1},
+        "coverageCenterWeight": {"type": "number", "minimum": 0, "maximum": 1, "default": 0},
+        "coverageEdgesOnly": {"type": "boolean", "default": false},
+        "coverageSamples": {"enum": [1,4], "default": 4},
+        "keyTint": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "default": [1, 1, 1], "description": "Gel on the sun where it reaches owned surfaces, directly and after one bounce. The sky, the clouds and the sun's disc keep the sun's own colour."},
+        "fillTint": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "default": [1, 1, 1], "description": "Colour and strength of the sky's diffuse light on owned surfaces, as a fill light. Sky reflections are not scaled."},
+        "ambientFloor": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
+        "silhouette": {"type": "number", "minimum": 0, "maximum": 1, "default": 0, "description": "Blend the authored far silhouette and blue mist back into owned pixels."},
+        "shoulder": {"type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "Hue-preserving highlight compression at the bridge to the film's 8-bit target."},
+        "reconstruction": {"type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "Spatial reconstruction weight for production samples."}
+      }
+    },
+    "camera": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "legacyMirror": {"type":"boolean","default":false,"description":"Preserve the historic left/right reversal on positive-view-Z cinematic cameras."},
+        "eye": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0,-1000,350]},
+        "target": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0,0,300]},
+        "up": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0,0,1]},
+        "fovDeg": {"type": "number", "minimum": 1, "maximum": 170, "default": 60},
+        "nearZ": {"type": "number", "minimum": 0.001, "maximum": 100000, "default": 4},
+        "farZ": {"type": "number", "minimum": 0.002, "maximum": 10000000, "default": 25000},
+        "rollDeg": {"type": "number", "minimum": -36000, "maximum": 36000, "default": 0}
+      }
+    },
+    "sun": {
+      "type": "object",
+      "properties": {
+        "elevationDeg": {"type": "number", "minimum": -90, "maximum": 90, "default": 2.5},
+        "azimuthDeg": {"type": "number", "minimum": -36000, "maximum": 36000, "default": 90},
+        "angularRadiusDeg": {"type": "number", "minimum": 0.01, "maximum": 10, "default": 0.27},
+        "intensity": {"type": "number", "minimum": 0, "maximum": 1000, "default": 12},
+        "warmthTint": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,0.96,0.91]},
+        "timeOfDay": {"type": "number", "minimum": 0, "maximum": 24},
+        "lightReferenceWorld": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"},"description":"Fixed world XYZ for cloud transmission toward the disc and the full lighting panorama. Defaults to the first authored placement origin, or the world origin in an empty scene."},
+        "shadowElevationDeg": {"type": "number", "minimum": -1000, "maximum": 90, "default": -1000},
+        "shadowStrength": {"type": "number", "minimum": -1, "maximum": 1, "default": -1},
+        "legacyIntensity": {"type": "number", "minimum": -1, "maximum": 4, "default": -1}
+      }
+    },
+    "moon": {
+      "type": "object",
+      "properties": {
+        "elevationDeg": {"type": "number", "minimum": -90, "maximum": 90, "default": 30},
+        "azimuthDeg": {"type": "number", "minimum": -36000, "maximum": 36000, "default": -80},
+        "angularRadiusDeg": {"type": "number", "minimum": 0.01, "maximum": 10, "default": 0.29},
+        "phase": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.8},
+        "intensity": {"type": "number", "minimum": 0, "maximum": 100, "default": 0.8},
+        "albedo": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.65}
+      }
+    },
+    "stars": {"type": "object", "properties": {
+      "intensity": {"type": "number", "minimum": 0, "maximum": 100, "default": 1},
+      "model": {"enum": ["procedural", "catalog"], "default": "procedural"},
+      "atlas": {"type": "string", "description": "Converted .atlas path relative to the film config, with .stars and .figures beside it."},
+      "latitudeDeg": {"type": "number", "minimum": -90, "maximum": 90, "default": 29.6},
+      "localSiderealTimeHours": {"type": "number", "minimum": -1000000.0, "maximum": 1000000.0, "default": 17.6},
+      "northAzimuthDeg": {"type": "number", "minimum": -36000, "maximum": 36000, "default": 90},
+      "epochYear": {"type": "number", "minimum": 1800, "maximum": 2200, "default": 2000},
+      "hAlphaScale": {"type": "number", "minimum": 0, "maximum": 100, "default": 1},
+      "greenRayleigh": {"type": "number", "minimum": 0, "maximum": 10000, "default": 200},
+      "redRayleigh": {"type": "number", "minimum": 0, "maximum": 10000, "default": 45},
+      "sodiumRayleigh": {"type": "number", "minimum": 0, "maximum": 10000, "default": 45},
+      "continuumCdM2": {"type": "number", "minimum": 0, "maximum": 1, "default": 3.5e-05},
+      "airglowAltitudeKm": {"type": "number", "minimum": 85, "maximum": 300, "default": 95},
+      "psfSigmaPx": {"type": "number", "minimum": 0.15, "maximum": 0.65, "default": 0.32},
+      "saturation": {"type": "number", "minimum": 0, "maximum": 4, "default": 1},
+      "contrast": {"type": "number", "minimum": 0.25, "maximum": 4, "default": 1},
+      "nightEV100": {"type": "number", "minimum": -16, "maximum": 10, "default": -3.7},
+      "nightAdaptationFraction": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.95},
+      "nightReferenceLux": {"type": "number", "minimum": 0.000001, "maximum": 1000, "default": 0.000001},
+      "nightAdditionalLux": {"type": "number", "minimum": 0, "maximum": 1000, "default": 0.003482},
+      "nightJoinWidthEV": {"type": "number", "minimum": 0, "maximum": 2, "default": 0.12},
+      "zodiacalPoleS10": {"type":"number","minimum":0,"maximum":1000,"default":60},
+      "scatteredStarlightScale": {"type":"number","minimum":0,"maximum":10,"default":1},
+      "nightEndDeg": {"type": "number", "deprecated": true, "description": "Stage X angle blend, ignored by the metered law."},
+      "twilightEndDeg": {"type": "number", "deprecated": true, "description": "Stage X angle blend, ignored by the metered law."},
+      "photographicExposure": {"type": "boolean", "default": false},
+      "pointSources": {"type":"boolean","default":true,"description":"Include resolved BSC5 stars. Disable for a matched aperture background."},
+      "constellationFigures": {"type": "boolean", "default": false}
+    }},
+    "atmosphere": {
+      "type": "object",
+      "properties": {
+        "model": {"type": "string", "enum": ["stock", "spectral"], "default": "stock"},
+        "measure": {"type": "boolean", "default": false, "description": "Record clear horizontal lux, zenith xyY and pre-grade frame log mean in spectral.jsonl."},
+        "scatteringDiagnostic":{"enum":["full","single","directionalFirstEvent"],"default":"full"},
+        "spectralSamples": {"type": "integer", "enum": [21, 41], "default": 21},
+        "ozoneDU": {"type": "number", "default": 300, "minimum": 0, "maximum": 700, "description": "Total vertical ozone column in Dobson units; 10 to 40 km Bruneton distribution."},
+        "visibilityKm": {"type": "number", "default": 82.13, "minimum": 1, "maximum": 330, "description": "Sea-level meteorological optical range at 550 nm, including molecular and background extinction."},
+        "molecularDensity": {"type": "number", "default": 1, "minimum": 0.1, "maximum": 3, "description": "Sea-level Rayleigh density relative to the reference atmosphere."},
+        "aerosolHeightKm": {"type": "number", "default": 2, "minimum": 0.1, "maximum": 12, "description": "Tropospheric exponential scale height in km."},
+        "angstromExponent": {"type": "number", "default": 1.3, "minimum": 0, "maximum": 3, "description": "Tropospheric aerosol spectral extinction exponent at 550 nm."},
+        "aerosolAlbedo": {"type": "number", "default": 0.95, "minimum": 0, "maximum": 1, "description": "Tropospheric aerosol single-scattering albedo."},
+        "aerosolG": {"type": "number", "default": 0.75, "minimum": -0.9, "maximum": 0.95, "description": "Tropospheric aerosol scattering asymmetry."},
+        "rayleighHeightKm": {"type": "number", "default": 8, "minimum": 3, "maximum": 15, "description": "Molecular scale height in km."},
+        "ozonePeakKm": {"type": "number", "default": 25, "minimum": 15, "maximum": 35, "description": "Height in km of maximum ozone density."},
+        "ozoneHalfWidthKm": {"type": "number", "default": 15, "minimum": 5, "maximum": 15, "description": "Half width of the column-normalized ozone profile in km."},
+        "stratosphericAngstrom": {"type": "number", "default": 1.2, "minimum": 0, "maximum": 3, "description": "Sulfate extinction exponent."},
+        "stratosphericAlbedo": {"type": "number", "default": 1, "minimum": 0.5, "maximum": 1, "description": "Sulfate single-scattering albedo."},
+        "stratosphericG": {"type": "number", "default": 0.7, "minimum": -0.9, "maximum": 0.95, "description": "Sulfate phase asymmetry."},
+        "backgroundAerosolPerKm": {"type": "number", "default": 0, "minimum": 0, "maximum": 1, "description": "Secondary 550 nm sea-level extinction, 2 km scale height, Angstrom 1.3."},
+        "stratosphericAOD": {"type": "number", "default": 0.005, "minimum": 0, "maximum": 0.3, "description": "Vertical stratospheric aerosol optical depth at 550 nm."},
+        "stratosphericHeightKm": {"type": "number", "default": 20, "minimum": 12, "maximum": 35, "description": "Centre altitude of the stratospheric sulfate layer."},
+        "stratosphericWidthKm": {"type": "number", "default": 4, "minimum": 1, "maximum": 8, "description": "Standard deviation of the Gaussian sulfate layer."},
+        "groundAltitudeKm": {"type": "number", "default": 0, "minimum": 0, "maximum": 8, "description": "Height above sea level of the opaque Lambertian lower boundary."},
+        "groundAlbedo": {"type": "number", "default": 0.8, "minimum": 0, "maximum": 1, "description": "Spectrally neutral albedo of the lower boundary."},
+        "nightFloorCdM2": {"type": "number", "default": 0, "minimum": 0, "maximum": 1, "description": "Optional neutral dome luminance in cd/m2."},
+        "exposureMode": {"enum":["fixed","illuminance"],"description":"Defaults to illuminance unless exposureEV100 is explicitly supplied."},
+        "anchorEV100": {"type":"number","default":9.977,"minimum":-8,"maximum":30},
+        "referenceIlluminanceLux": {"type":"number","default":1006.5,"minimum":0.000001,"maximum":200000},
+        "adaptationFraction": {"type":"number","default":0.5,"minimum":0,"maximum":1},
+        "exposureEV100": {"type": "number", "default": 10, "minimum": -4, "maximum": 22, "description": "Fixed optical exposure applied at the cinematic grade, RGB=(photometric RGB)/(1.2*2^EV100)."},
+        "enabled": {"type": "boolean", "default": true},
+        "rayleighScale": {"type": "number", "minimum": 0, "maximum": 20, "default": 1},
+        "mieScale": {"type": "number", "minimum": 0, "maximum": 20, "default": 1},
+        "mieAnisotropy": {"type": "number", "minimum": -0.95, "maximum": 0.95, "default": 0.8},
+        "ozoneScale": {"type": "number", "minimum": 0, "maximum": 20, "default": 1},
+        "baseAltitudeKm": {"type": "number", "minimum": -100, "maximum": 90, "default": 0.1},
+        "seaLevelZ": {"type": "number", "minimum": -1000000, "maximum": 1000000, "default": 0},
+        "worldToKmScale": {"type": "number", "minimum": 1e-8, "maximum": 1, "default": 0.001},
+        "aerialPerspectiveStrength": {"type": "number", "minimum": 0, "maximum": 100, "default": 1},
+        "aerialPerspectiveHeightFalloff": {"type": "number", "minimum": 0.01, "maximum": 200, "default": 8},
+        "horizonWarmGlow": {"type": "number", "minimum": 0, "maximum": 10, "default": 1},
+        "skyThreshold": {"type": "number", "minimum": 0.9, "maximum": 1, "default": 0.999995}
+      }
+    },
+    "clouds": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "fullRes": {"type": "boolean", "default": false},
+        "baseZ": {"type": "number", "minimum": -1000000, "maximum": 1000000, "default": 140},
+        "topZ": {"type": "number", "minimum": -1000000, "maximum": 1000000, "default": 520},
+        "coverage": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.6},
+        "density": {"type": "number", "minimum": 0, "maximum": 20, "default": 1},
+        "windSpeedXY": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}, "default": [3,1]},
+        "noiseScale": {"type": "number", "minimum": 1e-7, "maximum": 1, "default": 0.0014},
+        "terrainSoftFadeDist": {"type": "number", "minimum": 0.01, "maximum": 100000, "default": 160},
+        "warmScatterTint": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,0.25,0.09]},
+        "warmScatterDepthStrength": {"type": "number", "minimum": 0, "maximum": 4, "default": 0.75},
+        "warmScatterStrength": {"type": "number", "minimum": 0, "maximum": 4},
+        "deepShadowTint": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0.11,0.14,0.25]},
+        "ambientSkyBounce": {"type": "number", "minimum": 0, "maximum": 10, "default": 0.25},
+        "gForward": {"type": "number", "minimum": 0, "maximum": 0.98, "default": 0.75},
+        "gBack": {"type": "number", "minimum": -0.98, "maximum": 0, "default": -0.25},
+        "silverLiningIntensity": {"type": "number", "minimum": 0, "maximum": 8, "default": 0.8},
+        "silverLining": {"type": "number", "minimum": 0, "maximum": 8},
+        "primarySteps": {"type": "number", "minimum": 8, "maximum": 128},
+        "lightSteps": {"type": "number", "minimum": 1, "maximum": 8},
+        "valleyCenterXY": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}, "default": [0,0]},
+        "valleyRadius": {"type": "number", "minimum": 0, "maximum": 1000000, "default": 0},
+        "summitClearRadius": {"type": "number", "minimum": 0, "maximum": 1000000, "default": 0},
+        "spectralDiagnostic":{"enum":["full","previous","diffuseOnly","previousDiffuseOnly"],"default":"full"},
+        "cirrusAltitudeZ": {"type": "number", "minimum": -100000, "maximum": 100000, "default": 1800},
+        "realScaleSea": {"type":"boolean","default":false,"description":"Use the curved, metric cloud sea with the spectral atmosphere."},
+        "billowSizeM": {"type":"number","minimum":8,"maximum":4000,"default":115},
+        "billowReliefM": {"type":"number","minimum":1,"maximum":1000,"default":46},
+        "seaExtinctionPerM": {"type":"number","minimum":0.001,"maximum":5,"default":0.22},
+        "seaFringeHeightM": {"type":"number","minimum":1,"maximum":100,"default":12},
+        "seaFringeExtinctionPerKm": {"type":"number","minimum":0,"maximum":2,"default":0.075},
+        "upperBankRadiusKm": {"type":"number","minimum":0.25,"maximum":500,"default":24},
+        "upperBankDepthM": {"type":"number","minimum":5,"maximum":2000,"default":180},
+        "cirrusCoverage": {"type": "number", "minimum": 0, "maximum": 1, "default": 0},
+        "cirrusIntensity": {"type": "number", "minimum": 0, "maximum": 4, "default": 0.25}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["fullRes"], "properties": {"fullRes": {"const": true}}},
+          "then": {
+            "properties": {
+              "primarySteps": {"type": "number", "minimum": 64, "maximum": 128},
+              "lightSteps": {"type": "number", "minimum": 6, "maximum": 8}
+            }
+          }
+        }
+      ]
+    },
+    "summitMist": {
+      "type":"object",
+      "properties":{
+        "enabled":{"type":"boolean","default":false},
+        "phaseG":{"type":"number","minimum":-0.95,"maximum":0.95,"default":0.72},
+        "sunShare":{"type":"number","minimum":0,"maximum":10,"default":1},
+        "densityScale":{"type":"number","minimum":0,"maximum":100,"default":1},
+        "farWorld":{"type":"number","minimum":1,"maximum":100000,"default":1800},
+        "unshadowedControl":{"type":"boolean","default":false,"description":"Bypasses CSM visibility for an isolated diagnostic comparison."},
+        "volumes":{"type":"array","maxItems":8,"items":{"type":"object","properties":{
+          "shape":{"enum":["sphere","ellipsoid","box"],"default":"ellipsoid"},
+          "position":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+          "halfSize":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","exclusiveMinimum":0}},
+          "rotationDegrees":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+          "density":{"type":"number","minimum":0,"maximum":100,"default":1},
+          "edgeFeather":{"type":"number","minimum":0,"maximum":1,"default":0.5}
+        }}}
+      }
+    },
+    "volumetric": {
+      "type": "object",
+      "properties": {
+        "overrideEnabled": {"type": "boolean", "default": false},
+        "intensity": {"type": "number", "minimum": 0, "maximum": 20, "default": 1},
+        "density": {"type": "number", "minimum": 0, "maximum": 10, "default": 0.25},
+        "anisotropy": {"type": "number", "minimum": 0, "maximum": 0.22, "default": 0.08},
+        "tint": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,1,1]}
+      }
+    },
+    "grade": {
+      "type": "object",
+      "properties": {
+        "exposure": {"type": "number", "minimum": -16, "maximum": 16, "default": 0},
+        "saturation": {"type": "number", "minimum": 0, "maximum": 4, "default": 1},
+        "contrast": {"type": "number", "minimum": 0.01, "maximum": 4, "default": 1},
+        "vignette": {"type": "number", "minimum": 0, "maximum": 1, "default": 0},
+        "bloomIntensity": {"type": "number", "minimum": 0, "maximum": 20, "default": 0},
+        "letterboxAspect": {"type": "number", "minimum": 0, "maximum": 10, "default": 0},
+        "tonemap": {"enum": ["aces", "agx", "none"], "default": "aces"},
+        "lift": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0,0,0]},
+        "gamma": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,1,1]},
+        "gain": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,1,1]}
+      }
+    }
+  }
+}

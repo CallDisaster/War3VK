@@ -23,6 +23,8 @@
 #include "../shader/war3_shader_manager.h"
 #include "../state/war3_render_state.h"
 #include "../tools/war3_control_plane.h"
+#include "../game/war3_camera_limits.h"
+#include "../game/war3_far_doodads.h"
 #include "../war3.h"
 
 namespace dxvk::war3::platform {
@@ -121,6 +123,8 @@ void InitializeRuntimeCore(uintptr_t gameBase) {
 }
 
 void ResetRuntimeCore() {
+  game::ResetFarTypes();
+  game::RestoreCameraLimits();
   // This callback can run on the game/unload thread while the render thread is
   // still recording the old map.  Keep it strictly to map/JASS-owned CPU
   // state.  RenderQueue, model, Lightning, shadow bridge, Receiver, GPU Skin

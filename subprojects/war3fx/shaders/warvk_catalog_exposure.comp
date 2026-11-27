@@ -1,0 +1,28 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "war3_cinematic_sampler.glsl"
+#include "warvk_catalog_meter.glsl"
+layout(local_size_x=128) in;
+layout(binding=1) uniform texture2D absoluteXYZ;
+layout(std140,binding=3) uniform ExposureLaw {vec4 law,nightLaw,join;};
+layout(rgba32f,binding=8) writeonly uniform image2D exposure;
+shared float partial[128];
+void main(){
+    ivec2 size=textureSize(sampler2D(absoluteXYZ,linearSampler),0);
+    int lane=int(gl_LocalInvocationID.x);
+    float sum=0.;
+    const float pi=3.14159265359;
+    for(int y=size.y/2;y<size.y;y++){
+        float el=pi*((y+.5)/size.y-.5);
+        for(int x=lane;x<size.x;x+=128)
+            sum+=texelFetch(sampler2D(absoluteXYZ,linearSampler),ivec2(x,y),0).y*(cos(el)*sin(el));
+    }
+    partial[lane]=sum;barrier();
+    for(int n=64;n>0;n/=2){if(lane<n)partial[lane]+=partial[lane+n];barrier();}
+    if(lane==0){
+        float lux=partial[0]*2.*pi*pi/float(size.x*size.y)+texelFetch(sampler2D(absoluteXYZ,linearSampler),ivec2(0),0).a;
+        float ev=law.x+law.w*law.y*log2(max(lux,1e-6)/law.z);
+        ev=photographicEV(lux,ev,nightLaw.x,nightLaw.y,nightLaw.z,nightLaw.w,join.x);
+        imageStore(exposure,ivec2(0),vec4(32768./(1.2*exp2(ev)),lux,ev,law.y));
+    }
+}

@@ -106,6 +106,7 @@ void ResetTypedTransport() noexcept;
 
 // Strict public protocol entry point. Non-WarVK strings are never consumed.
 Reply Dispatch(Carrier carrier, std::string_view payload) noexcept;
+bool CommandCarrier(std::string_view name, Carrier& carrier) noexcept;
 
 // Retires map-authored CPU state and resets the thread-local error state after
 // War3 rebuilds the JASS VM/native table. This function never releases GPU or

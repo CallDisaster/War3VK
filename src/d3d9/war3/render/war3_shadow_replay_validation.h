@@ -5,6 +5,27 @@
 
 namespace dxvk::war3::render {
 
+// initializedPrefix cannot exceed the bound INDEX16 resource's extent.
+constexpr bool ProxyIndexUploadExceedsBuffer(bool dynamic, uint32_t first, uint32_t triangles, uint32_t bytes) {
+  return dynamic && triangles && (uint64_t(first) + 3ull * triangles) * 2 > bytes;
+}
+
+// The caller witnessed a failed full-buffer DISCARD on this exact dynamic VB.
+// A declared vertex range can still draw if all the actual indices fit.
+constexpr bool MatchesProxyVertexUpload(bool sameDynamicBuffer, int base, uint32_t minVertex,
+    uint32_t offset, uint32_t vertices, uint32_t stride, uint32_t refusedBytes, uint32_t capacity) {
+  return sameDynamicBuffer && base == 0 && minVertex == 0 && offset == 0 &&
+         refusedBytes > capacity && uint64_t(vertices) * stride == refusedBytes;
+}
+
+template<typename Account>
+bool RestoreFrontRefusedCaster(bool matchedUpload, bool invalidColorDraw, Account& current, const Account& before) {
+  if (!matchedUpload || !invalidColorDraw)
+    return false;
+  current = before;
+  return true;
+}
+
 enum class War3ShadowReplayRejectReason : uint32_t {
   None = 0u,
   MissingMapEpoch,

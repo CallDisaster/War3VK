@@ -96,6 +96,7 @@ struct JassFixedCameraTestResult {
 };
 
 struct JassCameraSnapshotTestResult {
+  float nearZ = 0;
   bool resolved = false;
   bool signaturesValidated = false;
   bool invoked = false;
@@ -232,13 +233,20 @@ JassFixedCameraTestResult SetJassFixedCameraForTest(
     float rollDegrees, float zOffset);
 
 /** Read the local camera through stock camera getter natives. */
-JassCameraSnapshotTestResult SnapshotJassCameraForTest();
+JassCameraSnapshotTestResult SnapshotJassCamera(bool includeNear = false);
+inline JassCameraSnapshotTestResult SnapshotJassCameraForTest() { return SnapshotJassCamera(); }
 
 /** Apply a complete local camera state with a bounded transition duration. */
-JassCameraApplyTestResult ApplyJassCameraForTest(
+JassCameraApplyTestResult ApplyJassCamera(
     float targetX, float targetY, float targetDistance, float angleOfAttack,
     float rotation, float fieldOfView, float farZ, float roll, float zOffset,
     float duration, bool quickPosition);
+inline JassCameraApplyTestResult ApplyJassCameraForTest(
+    float targetX, float targetY, float targetDistance, float angleOfAttack,
+    float rotation, float fieldOfView, float farZ, float roll, float zOffset,
+    float duration, bool quickPosition) {
+  return ApplyJassCamera(targetX,targetY,targetDistance,angleOfAttack,rotation,fieldOfView,farZ,roll,zOffset,duration,quickPosition);
+}
 
 /** Pan the local camera through the stock PanCameraToTimed native. */
 JassCameraPanTestResult PanJassCameraForTest(

@@ -1,0 +1,33 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "warvk_spectral.glsl"
+layout(local_size_x=8,local_size_y=4) in;
+layout(rgba16f,binding=8) writeonly uniform image3D multiple;
+void main(){
+    ivec3 p=ivec3(gl_GlobalInvocationID);Bands b=coefficients(p.z);
+    float h=mix(groundH(),ceiling,pow(float(p.y)/31.,2.)),mus=mix(-.25,1.,float(p.x)/63.);
+    vec4 energy=vec4(0),feedback=vec4(0);
+    for(int j=0;j<64;j++){
+        float mu=1.-(2.*j+1.)/64.;
+        float c=mu*mus+sqrt(max(0.,(1.-mu*mu)*(1.-mus*mus)))*cos(j*2.39996323);
+        float end=flight(h,mu),dt=end/24.;vec4 tv=vec4(1);
+        for(int k=0;k<24;k++){
+            float t=(k+.5)*dt,z=pathHeight(h,mu,t),ms=solarMu(h,mus,t,c,z);
+            vec4 rho=densities(z);float bg=exp(-z/2.);
+            vec4 ext=extinction(b,rho,bg);
+            vec4 sc=tv*segment(ext,dt)*sourceScattering(b,rho,bg,c,false);
+            // The first event is lit by a collimated beam. Only the return field
+            // used by the higher-order closure is isotropic.
+            vec4 first=atm.profile.w!=2. ? sc/(4.*skyPi)
+                : tv*segment(ext,dt)*sourceScattering(b,rho,bg,c,true);
+            energy+=first*directT(b,z,ms);
+            feedback+=sc;
+            tv*=exp(-ext*dt);
+        }
+        if(hitsGround(h,mu)){
+            float ms=solarMu(h,mus,end,c,groundH());
+            energy+=tv*directT(b,groundH(),ms)*max(ms,0.)*(atm.layer.z/skyPi);
+        }
+    }
+    imageStore(multiple,p,energy/max(vec4(.001),64.-feedback));
+}

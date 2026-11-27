@@ -407,6 +407,17 @@ void TestTypedHashtableTransport() {
 } // namespace
 
 int main() {
+  using namespace dxvk::war3::japi;
+  Check(Dispatch(Carrier::Preloader, "warvk:v1;doodad.setFarTypes;s:L04V,L04W,L04Y,L050").error ==
+      ErrorCode::BackendUnavailable, "valid far type list");
+  Check(Dispatch(Carrier::Preloader, "warvk:v1;doodad.setFarTypes;s:L04V,L0").error ==
+      ErrorCode::InvalidArgumentType, "partial rawcode");
+  Check(Dispatch(Carrier::Preloader, "warvk:v1;camera.setLimits;r:300000;r:4").error ==
+      ErrorCode::BackendUnavailable, "map init camera command accepted without renderer");
+  Check(Dispatch(Carrier::Preloader, "warvk:v1;camera.setLimits;r:400001;r:4").error ==
+      ErrorCode::RealOutOfRange, "excessive camera maximum rejected");
+  Check(Dispatch(Carrier::Preloader, "warvk:v1;camera.setLimits;r:300000;r:0").error ==
+      ErrorCode::RealOutOfRange, "zero near plane rejected");
   TestSystemAndForwarding();
   TestStrictScalars();
   TestMessageShapeAndLimits();

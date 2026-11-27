@@ -1,0 +1,24 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+#include "war3_cinematic_sampler.glsl"
+layout(local_size_x=64) in;
+layout(binding=6) uniform texture2D skyView;
+layout(rgba32f,binding=8) writeonly uniform image2D meanSky;
+shared vec3 sums[64];
+shared vec3 lower[64];
+void main(){
+    int x=int(gl_LocalInvocationID.x);vec3 mean=vec3(0),below=vec3(0);
+    for(int y=0;y<32;y++){
+        float z=2.*(y+.5)/32.-1.;
+        vec2 uv=vec2((x+.5)/64.,asin(z)/skyPi+.5);
+        vec3 radiance=textureLod(sampler2D(skyView,linearSampler),uv,0).rgb/(32.*64.);
+        if(z>0.)mean+=radiance;else below+=radiance;
+    }
+    sums[x]=mean;lower[x]=below;barrier();
+    for(int n=32;n>0;n/=2){if(x<n){sums[x]+=sums[x+n];lower[x]+=lower[x+n];}barrier();}
+    if(x==0){
+        imageStore(meanSky,ivec2(0,0),vec4(sums[0],1));
+        imageStore(meanSky,ivec2(1,0),vec4(lower[0],1));
+    }
+}

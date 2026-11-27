@@ -1,0 +1,41 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 1) in;
+layout(set=0,binding=0) uniform accelerationStructureEXT scene;
+struct Vertex { vec4 position; vec4 uv; };
+struct Material { uint alpha2x2; float cutoff; uint masked; uint padding; };
+struct Ray { vec4 originMin; vec4 directionMax; };
+struct Hit { int instance; int primitive; uint candidates; float distance; };
+layout(std430,set=0,binding=1) readonly buffer Vertices { Vertex vertices[]; };
+layout(std430,set=0,binding=2) readonly buffer Materials { Material materials[]; };
+layout(std430,set=0,binding=3) readonly buffer Rays { Ray rays[]; };
+layout(std430,set=0,binding=4) writeonly buffer Hits { Hit hits[]; };
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  Ray r = rays[i];
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 255, r.originMin.xyz,
+                        r.originMin.w, r.directionMax.xyz, r.directionMax.w);
+  uint candidates = 0;
+  while (rayQueryProceedEXT(q)) {
+    if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+    ++candidates;
+    uint v = 3u * rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+    vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, false);
+    vec2 uv = vertices[v].uv.xy * (1.0-b.x-b.y) + vertices[v+1].uv.xy*b.x + vertices[v+2].uv.xy*b.y;
+    uvec2 texel = uvec2(clamp(floor(uv*2.0), vec2(0), vec2(1)));
+    Material m = materials[rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)];
+    uint shift = 8u * (texel.x + 2u*texel.y);
+    float alpha = float((m.alpha2x2 >> shift) & 255u) / 255.0;
+    if (alpha >= m.cutoff) rayQueryConfirmIntersectionEXT(q);
+  }
+  Hit hit = Hit(-1, -1, candidates, -1.0);
+  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+    hit.instance = rayQueryGetIntersectionInstanceCustomIndexEXT(q, true);
+    hit.primitive = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+    hit.distance = rayQueryGetIntersectionTEXT(q, true);
+  }
+  hits[i] = hit;
+}

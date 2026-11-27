@@ -12536,6 +12536,9 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
 
     shadowMainPhaseTiming.enter(
         static_cast<size_t>(War3ShadowMainRawPhase::ReceiverPasses));
+#ifdef _WIN64
+    filmTimestamp(ctx, 2);
+#endif
     // 先生成 Motion Vector / 当前帧阴影可见性（供 receiver 采样）
     if (needMotionVectors) {
       auto perfScope =
@@ -12649,6 +12652,9 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
       }
     }
 
+#ifdef _WIN64
+    filmTimestamp(ctx, 3);
+#endif
     // Receiver writes History only for TemporalCurrentOnly/TemporalHistory
     // (taaMode 2/3). PrepassCurrentOnly is deliberately history-free.
     // 只有全屏 receiver draw 确实被记录且目标资源存在时，才能做同步并推进

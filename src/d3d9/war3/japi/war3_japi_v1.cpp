@@ -1,9 +1,11 @@
 #include "war3_japi_v1.h"
+#include "../game/war3_far_doodads.h"
 #include "war3_managed_object_reset.h"
 #include "war3_module_loader.h"
 #include "../render/war3_weather_runtime.h"
 
 #if !defined(WARVK_JAPI_PROTOCOL_TEST)
+#include "../tools/war3_live_link.h"
 #include "../../d3d9_war3_light.h"
 #include "../../d3d9_war3_settings.h"
 #ifndef WAR3_SHADER_API_INTERNAL
@@ -14,6 +16,7 @@
 #include "../render/war3_lightning_runtime.h"
 #include "../model/war3_native_light_bridge.h"
 #include "../game/war3_unit_animation_api.h"
+#include "../game/war3_camera_limits.h"
 #include "../state/war3_render_state.h"
 #include "../war3.h"
 #endif
@@ -87,6 +90,8 @@ enum class CommandId : uint16_t {
   SystemClearError,
   SystemFeatureFlags,
   SystemRuntimeReady,
+  CameraSetLimits,
+  DoodadFarTypes,
   SunSetEnabled,
   SunSetDirection,
   SunSetColorIntensity,
@@ -213,7 +218,7 @@ struct CommandSpec {
   bool backendRequired;
 };
 
-constexpr std::array<CommandSpec, 122> kCommands = {{
+constexpr std::array<CommandSpec, 124> kCommands = {{
     {CommandId::SystemVersion, "system.version", Carrier::LocalizedString, "", 0u, false},
     {CommandId::SystemProtocolVersion, "system.protocolVersion", Carrier::Hotkey, "", 0u, false},
     {CommandId::SystemLastErrorCode, "system.lastErrorCode", Carrier::Hotkey, "", 0u, false},
@@ -221,6 +226,8 @@ constexpr std::array<CommandSpec, 122> kCommands = {{
     {CommandId::SystemClearError, "system.clearError", Carrier::Preloader, "", 0u, false},
     {CommandId::SystemFeatureFlags, "system.featureFlags", Carrier::Hotkey, "", 0u, false},
     {CommandId::SystemRuntimeReady, "system.runtimeReady", Carrier::Hotkey, "", 0u, false},
+    {CommandId::DoodadFarTypes, "doodad.setFarTypes", Carrier::Preloader, "s", 0u, false},
+    {CommandId::CameraSetLimits, "camera.setLimits", Carrier::Preloader, "rr", 0u, false},
     {CommandId::SunSetEnabled, "sun.setEnabled", Carrier::Preloader, "b", kFeatureSun, true},
     {CommandId::SunSetDirection, "sun.setDirection", Carrier::Preloader, "rrr", kFeatureSun, true},
     {CommandId::SunSetColorIntensity, "sun.setColorIntensity", Carrier::Preloader, "rrrr", kFeatureSun, true},
@@ -2089,6 +2096,13 @@ bool IsTypedTransactionComplete(const TypedTransaction& transaction) {
 
 } // namespace
 
+bool CommandCarrier(std::string_view name, Carrier& carrier) noexcept {
+  const auto* spec = FindCommand(name);
+  if (!spec) return false;
+  carrier = spec->carrier;
+  return true;
+}
+
 const char* GetErrorText(ErrorCode code) noexcept {
   switch (code) {
     case ErrorCode::None: return "no error";
@@ -2170,6 +2184,26 @@ Reply Dispatch(Carrier carrier, std::string_view payload) noexcept {
         return SuccessInteger(static_cast<int32_t>(GetFeatureFlags()));
       case CommandId::SystemRuntimeReady:
         return SuccessInteger(IsRuntimeReady() ? 1 : 0);
+      case CommandId::DoodadFarTypes: {
+        game::FarTypes types;
+        if (!game::ParseFarTypes(request.arguments[0].text, types))
+          return Failure(ErrorCode::InvalidArgumentType);
+#if defined(WARVK_JAPI_PROTOCOL_TEST)
+        return Failure(ErrorCode::BackendUnavailable);
+#else
+        return game::SetFarTypes(types) ? SuccessVoid() : BackendRejected();
+#endif
+      }
+      case CommandId::CameraSetLimits: {
+        const float farZ=request.arguments[0].real, nearZ=request.arguments[1].real;
+        if (!(farZ>=10000.f && farZ<=400000.f && nearZ>=1.f && nearZ<=100.f))
+          return Failure(ErrorCode::RealOutOfRange);
+#if defined(WARVK_JAPI_PROTOCOL_TEST)
+        return Failure(ErrorCode::BackendUnavailable);
+#else
+        return game::SetCameraLimits(farZ,nearZ) ? SuccessVoid() : BackendRejected();
+#endif
+      }
       default:
         break;
     }
@@ -2416,6 +2450,11 @@ void ResetTypedTransport() noexcept {
 }
 
 void ResetWeatherAuthorState() noexcept {
+#if !defined(WARVK_JAPI_PROTOCOL_TEST)
+  tools::livelink::mapReset();
+  game::ResetFarTypes();
+  game::RestoreCameraLimits();
+#endif
   {
     std::lock_guard<std::mutex> lock(g_objectMutex);
     for (auto it = g_objects.begin(); it != g_objects.end();) {
@@ -2432,6 +2471,9 @@ void ResetAuthorState() noexcept {
   ResetTypedTransport();
 #if !defined(WARVK_JAPI_PROTOCOL_TEST)
   game::ResetUnitWalkAuthorState();
+  tools::livelink::mapReset();
+  game::ResetFarTypes();
+  game::RestoreCameraLimits();
 #endif
   // Swap existing nodes out instead of allocating a duplicate vector while
   // retiring an old map. This noexcept entry must remain usable when Win32

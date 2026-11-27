@@ -1,3 +1,4 @@
+#include "../tools/war3_live_link.h"
 #include "war3_hook_lifecycle.h"
 #include "../diagnostics/war3_startup_witness.h"
 #include "war3_native_capture.h"
@@ -1200,6 +1201,11 @@ static inline bool IsMainLoopThread() {
   return tracked != 0 && tracked == ::GetCurrentThreadId();
 }
 
+static void PumpEditorCommands() {
+  if (dxvk::war3::tools::livelink::enabled() && IsMainLoopThread())
+    dxvk::war3::tools::livelink::pump();
+}
+
 static inline bool ShouldCollectMainLoopPerfSamples() {
   // 性能优先：仅在 PerfMonitor 处于“启用+录制”时进入高成本计时路径。
   // 避免日常游玩/压测时被大量诊断 Hook 放大开销。
@@ -2039,6 +2045,7 @@ int __fastcall Hook_EventMessagePump(int a1, int a2) {
       result = g_trampolineEventMessagePump(a1, a2);
     else if (g_originalEventMessagePump)
       result = g_originalEventMessagePump(a1, a2);
+    PumpEditorCommands();
     dxvk::war3::tools::ProcessPendingInternalTestRequest();
     return result;
   }
@@ -2076,6 +2083,7 @@ int __fastcall Hook_EventMessagePump(int a1, int a2) {
   }
   MaybeLogMainLoopPerfStats();
   MaybeLogMainLoopWaitStats();
+  PumpEditorCommands();
   dxvk::war3::tools::ProcessPendingInternalTestRequest();
   return result;
 }
@@ -2406,6 +2414,7 @@ int __fastcall Hook_EngineTickUpdate(int thisPtr, void *edx) {
 
   if (!ShouldCollectMainLoopPerfSamples()) {
     const int result = targetFn(thisPtr);
+    PumpEditorCommands();
     dxvk::war3::tools::ProcessPendingInternalTestRequest();
     return result;
   }
@@ -2450,6 +2459,7 @@ int __fastcall Hook_EngineTickUpdate(int thisPtr, void *edx) {
 
   const auto begin = PerfClock::now();
   const int result = callNativeOriginal();
+  PumpEditorCommands();
   dxvk::war3::tools::ProcessPendingInternalTestRequest();
   const auto end = PerfClock::now();
   const uint64_t deltaUs = DurationUs(begin, end);

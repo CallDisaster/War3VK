@@ -1,0 +1,354 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform accelerationStructureEXT scene;
+layout(std430,binding=1) readonly buffer Vertices { float vertex[]; };
+layout(std430,binding=2) readonly buffer Indices { uint index[]; };
+struct Mesh { uvec4 offsets; vec4 alpha; vec4 baseMetal; };
+layout(std430,binding=3) readonly buffer Meshes { Mesh mesh[]; };
+layout(binding=4) uniform sampler2D alphaMaps[64];
+layout(binding=5) uniform texture2D surfaces[6];
+layout(rgba16f,binding=6) uniform writeonly image2D result;
+layout(rgba16f,binding=13) uniform writeonly image2D incident[3];
+layout(binding=14) uniform texture2D coverage[6];
+bool fine;
+vec4 materialAt(int slot,ivec2 p){
+  return fine?texelFetch(coverage[slot],p,0):texelFetch(surfaces[slot],p,0);
+}
+vec3 hitColour;
+bool smoothable;
+#ifdef DIRECT_AUDIT
+layout(rgba16f,binding=10) uniform writeonly image2D audit;
+#endif
+#ifdef TRANSPORT_TERMS
+struct Evidence {uvec4 first,second,third,counts;};
+layout(std430,binding=10) writeonly buffer Terms {Evidence pixels[];};
+uvec4 rayCounts=uvec4(0); // shadow, nearest, committed material reads, MASK candidates
+uint evidenceIndex(ivec2 p){return uint(p.y*imageSize(result).x+p.x);}
+#endif
+struct Fire {vec4 posRadius,colorIntensity,parameters;};
+layout(std140,binding=7) uniform Lights {vec4 sun,eye,altitude,tint,reference; Fire fires[4];vec4 integrator,scales,keyTint,fillTint,coverageSettings;} f;
+layout(binding=8) uniform sampler2D skyTables[4]; // optical LUT, cloud disc with up toward row zero
+layout(std430,binding=9) writeonly buffer Reference { vec4 referenceLight; };
+
+layout(push_constant) uniform Strip {uint rowOffset;};
+const float pi=3.14159265359;
+vec3 octDecode(vec2 p){
+  vec3 n=vec3(p,1.0-abs(p.x)-abs(p.y));
+  if(n.z<0)n.xy=(1.0-abs(n.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(n.xy,vec2(0)));
+  return normalize(n);
+}
+vec3 uvAlpha(uint base,uint i){
+  uint v=(i+base)*6;
+  return vec3(vertex[v+4],vertex[v+5],vertex[v+3]);
+}
+#ifdef DIRECT_AUDIT
+uint traced=0u;
+#endif
+float originEpsilon(vec3 p){
+  return max(.002,8.0*1.1920929e-7*max(max(abs(p.x),abs(p.y)),abs(p.z)));
+}
+float visible(vec3 p,vec3 ng,vec3 light,float distance,bool twoSided){
+  // Displace along the triangle plane's normal on the emitter side. Scale to
+  // position precision, independently of camera distance and triangle area.
+  float eps=originEpsilon(p);
+  float facing=dot(ng,light);
+  if(!twoSided && facing<=0.0)return 0.0;
+  vec3 o=p+ng*(facing>=0.0?eps:-eps);
+  #ifdef DIRECT_AUDIT
+  ++traced;
+  #endif
+#ifdef TRANSPORT_TERMS
+  ++rayCounts.x;
+#endif
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q,scene,gl_RayFlagsTerminateOnFirstHitEXT,3u,o,eps*.5,light,max(eps,distance-eps));
+  while(rayQueryProceedEXT(q)){
+    if(rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
+#ifdef TRANSPORT_TERMS
+    ++rayCounts.w;
+#endif
+    Mesh m=mesh[rayQueryGetIntersectionInstanceCustomIndexEXT(q,false)];
+    uint i=m.offsets.y+3u*rayQueryGetIntersectionPrimitiveIndexEXT(q,false);
+    vec2 b=rayQueryGetIntersectionBarycentricsEXT(q,false);
+    vec3 v=(1.0-b.x-b.y)*uvAlpha(m.offsets.x,index[i])+b.x*uvAlpha(m.offsets.x,index[i+1])+b.y*uvAlpha(m.offsets.x,index[i+2]);
+    if(textureLod(alphaMaps[nonuniformEXT(m.offsets.z)],v.xy,0).a*m.alpha.x*v.z>=m.alpha.y)
+      rayQueryConfirmIntersectionEXT(q);
+  }
+  return rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT?1.0:0.0;
+}
+// Cumulative area of a unit disk up to a horizontal chord.
+float area(float y){return (acos(-y)+y*sqrt(max(0.0,1.0-y*y)))/pi;}
+vec3 brdf(vec3 n,vec3 v,vec3 l,vec3 base,float metal,float rough);
+vec3 thinTransmission(vec3 n,vec3 v,vec3 l,vec3 transmission){
+  float back=max(0,dot(v,-l));
+  return transmission*max(0,-dot(n,l))*(.25+.75*back*back*back);
+}
+vec3 discLight(vec4 disc,vec4 power,vec3 p,vec3 ng,vec3 n,vec3 v,vec4 base,vec4 sun,vec4 transmission,bool twoSided,bool reference,out float visibility){
+  visibility=0;
+  vec3 l=disc.xyz;
+  vec3 east=cross(vec3(0,0,1),l);
+  if(length(east)<.0001)east=cross(vec3(0,1,0),l);
+  east=normalize(east);
+  vec3 up=cross(l,east);
+  float height=max(0,f.altitude.x+(p.z-f.altitude.y)*f.altitude.z);
+  const float radiusKm=6360;
+  float limb=-sqrt(height*(2*radiusKm+height))/(radiusKm+height);
+  float r=tan(disc.w);
+  float angle=asin(limb)-asin(clamp(l.z,-1,1));
+  if(angle>=disc.w)return vec3(0);
+  float lo=angle<=-disc.w?-1.0:clamp(tan(angle)/r,-1,1);
+  if(lo>=1)return vec3(0);
+  vec3 sum=vec3(0);
+  float rimBase=pow(1.0-clamp(dot(n,v),0.0,1.0),3.2)*transmission.w*.28;
+#ifdef DIRECT_AUDIT
+  int rows=f.eye.w>1?16:f.eye.w<0?4:8,cols=f.eye.w>1?8:f.eye.w<0?2:4;
+#else
+  int rows=f.integrator.x>=1024 && !reference?64:8,cols=f.integrator.x>=1024 && !reference?32:4;
+#endif
+  for(int j=0;j<rows;++j){
+    float a=mix(lo,1,float(j)/rows),b=mix(lo,1,float(j+1)/rows);
+    float y=(a+b)*.5,x=sqrt(max(0.0,1-y*y)),weight=(area(b)-area(a))/cols;
+    for(int i=0;i<cols;++i){
+      float u=(float(i)+.5)/cols*2-1;
+      vec3 dir=normalize(l+r*(east*x*u+up*y));
+      if(dir.z<limb)continue;
+      vec2 discUv=.5+.5*vec2(x*u,-y);
+      float cloud=f.altitude.w>0?textureLod(skyTables[1],discUv,0).a:1;
+      float w=weight*cloud;
+      if(w<=0)continue;
+      if(!reference)w*=visible(p,ng,dir,1e7,twoSided);
+      visibility+=w;
+      if(w>0){
+        vec2 opticalUv=vec2(.5+.5*dir.z,sqrt(clamp(height,.05,100)*.01));
+        vec3 radiance=textureLod(skyTables[0],opticalUv,0).rgb*power.rgb*power.w;
+        if(reference){sum+=w*radiance;continue;}
+        float back=max(0,dot(v,-dir));
+        float rim=rimBase*back*back*(.35+.65*max(0,dot(n,normalize(dir+vec3(0,0,.45)))));
+        vec3 facingNormal=twoSided && dot(ng,v)<0 ? -ng:ng;
+        vec3 beam=thinTransmission(n,v,dir,transmission.rgb);
+        if(dot(facingNormal,dir)>0)
+          beam+=brdf(n,v,dir,base.rgb,base.a,sun.a)+base.rgb*rim;
+        sum+=w*beam*radiance;
+      }
+    }
+  }
+  return sum;
+}
+vec3 brdf(vec3 n,vec3 v,vec3 l,vec3 base,float metal,float rough){
+  float nl=max(0,dot(n,l));if(nl<=0)return vec3(0);
+  vec3 h=normalize(v+l);
+  float nv=max(.001,dot(n,v)),nh=max(0,dot(n,h)),a=pow(rough,4);
+  float den=nh*nh*(a-1)+1,dist=a/(pi*den*den);
+  float smith=.5/max(.001,nl*sqrt(nv*nv*(1-a)+a)+nv*sqrt(nl*nl*(1-a)+a));
+  vec3 f0=mix(vec3(.04),base,metal),fr=f0+(1-f0)*pow(1-clamp(dot(v,h),0,1),5);
+  return nl*((1-fr)*(1-metal)*base/pi+dist*smith*fr);
+}
+// A narrow, grazing GGX peak can fall between emitter samples on the
+// metallic tarn. Resolve its overlap with the finite light in solid angle.
+bool narrowReflection(vec3 n,vec3 view,vec3 light,float rough,float angularRadius){
+  return rough<.16 && dot(reflect(-view,n),light)>cos(angularRadius+.15);
+}
+vec3 fireLight(Fire fire,vec3 p,vec3 ng,vec3 n,vec3 v,vec4 base,float rough,vec3 transmission,bool twoSided){
+  if(fire.colorIntensity.w<=0)return vec3(0);
+  vec3 delta=fire.posRadius.xyz-p;float d=length(delta);
+  if(d>=fire.parameters.x || d<1e-5)return vec3(0);
+  vec3 l=delta/d,side=normalize(cross(abs(l.z)<.9?vec3(0,0,1):vec3(1,0,0),l)),up=cross(l,side);
+  float radius=fire.posRadius.w;
+  vec3 sum=vec3(0);
+#ifdef DIRECT_AUDIT
+  int samples=f.eye.w>1?64:f.eye.w<0?4:16;
+#else
+  int samples=int(f.integrator.y)==8?16:clamp(int(f.integrator.x),16,2048);
+  if(int(f.integrator.y)!=8 && narrowReflection(n,v,l,rough,atan(radius,d)))samples=2048;
+#endif
+  for(int i=0;i<samples;++i){
+    float a=float(i)*2.39996323,r=radius*sqrt((float(i)+.5)/samples);
+    vec3 to=delta+r*(cos(a)*side+sin(a)*up);float distance=length(to);vec3 dir=to/distance;
+    if(int(f.integrator.y)!=8){
+      // Equal solid angles across the apparent disk, including the near field.
+      float c=mix(1.0,d/sqrt(d*d+radius*radius),(float(i)+.5)/samples);
+      dir=c*l+sqrt(max(0,1-c*c))*(cos(a)*side+sin(a)*up);
+      distance=d/max(1e-8,c);
+    }
+    vec3 response=thinTransmission(n,v,dir,transmission);
+    if(dot(twoSided && dot(ng,v)<0?-ng:ng,dir)>0)
+      response+=brdf(n,v,dir,base.rgb,base.a,rough);
+    if(any(greaterThan(response,vec3(0))))sum+=response*visible(p,ng,dir,distance,twoSided);
+  }
+  float window=1-pow(d/fire.parameters.x,4);
+  float hyp=sqrt(d*d+radius*radius);
+  float solidAngleOverPi=int(f.integrator.y)==8?radius*radius/(d*d+radius*radius):2*radius*radius/(hyp*(hyp+d));
+  return sum*(window*window*solidAngleOverPi/samples)*fire.colorIntensity.rgb*fire.colorIntensity.w;
+}
+vec3 srgb(vec3 x){return mix(12.92*x,1.055*pow(max(x,vec3(0)),vec3(1.0/2.4))-.055,greaterThan(x,vec3(.0031308)));}
+#include "warvk_rt_transport.glsl"
+struct Shading {vec3 sun,fire,sky,specular,bounce,emission;};
+#ifdef DIRECT_AUDIT
+uint sunQueries=0;
+#endif
+Shading shade(ivec2 xy,vec4 pos,int term,out float vis,out vec3 geometricNormal){
+  vec4 normals=materialAt(1,xy),base=materialAt(2,xy),beam=materialAt(3,xy),fill=materialAt(4,xy);
+  vec3 ng=octDecode(normals.xy),n=octDecode(normals.zw),v=normalize(f.eye.xyz-pos.xyz);
+  vis=0;
+  vec4 transmission=materialAt(5,xy);
+
+  if(term!=8)filterNormals(xy,pos.xyz,ng,n,beam.a);
+  vec3 directSun=vec3(0);
+  if(term==0 || term==1 || term==8)directSun=discLight(f.sun,f.tint,pos.xyz,ng,n,v,base,beam,transmission,pos.w>1.5,false,vis);
+  if(term!=8)directSun*=f.keyTint.rgb;
+#ifdef DIRECT_AUDIT
+  sunQueries=traced;
+#endif
+  vec3 fire=vec3(0);
+  if(term==0 || term==2 || term==8)for(int i=0;i<4;++i)fire+=fireLight(f.fires[i],pos.xyz,ng,n,v,base,beam.a,transmission.rgb,pos.w>1.5);
+  vec3 diffuse=vec3(0),specular=vec3(0),bounce=vec3(0);
+  smoothable=false;hitColour=vec3(0);
+  if(term!=8 && term!=11)
+    integrateSet(pos.xyz,ng,n,v,base,beam.a,transmission.rgb,pos.w>1.5,term,diffuse,specular,bounce);
+  if(term==11)specular=fill.rgb;
+  geometricNormal=ng;
+  return Shading(directSun,fire,diffuse,specular,bounce,fill.rgb);
+}
+bool continuousCoverage(ivec2 pixel,vec4 center,vec3 ng){
+  float material=texelFetch(surfaces[3],pixel,0).z;
+  for(int i=0;i<4;++i){
+    ivec2 q=pixel*2+ivec2(i&1,i>>1);
+    vec4 hit=texelFetch(coverage[0],q,0);
+    if(hit.w!=center.w || texelFetch(coverage[3],q,0).z!=material)return false;
+    vec3 other=octDecode(texelFetch(coverage[1],q,0).xy);
+    if(dot(ng,other)<.995 || abs(dot(hit.xyz-center.xyz,ng))>.02)return false;
+  }
+  return true;
+}
+#ifdef COVERAGE_TILE
+// One 8x8 workgroup shades a 4x4 tile of native pixels. All invocations
+// reach the barrier, including helpers beyond the last odd row or column.
+shared Shading laneLight[64];
+shared vec4 laneColour[64];
+void shadeCoverageTile(ivec2 xy,ivec2 q) {
+  int lane=int(gl_LocalInvocationIndex);
+  if(all(lessThan(xy,imageSize(result)))){
+    vec4 center=texelFetch(surfaces[0],xy,0),pos=texelFetch(coverage[0],q,0);
+    if(center.w>0 && pos.w>0){
+      fine=true;
+      float visibility;vec3 ng;
+      laneLight[lane]=shade(q,pos,int(f.integrator.y),visibility,ng);
+      if(f.scales.z>0){
+        bool same=smoothable && dot(ng,octDecode(texelFetch(surfaces[1],xy,0).xy))>.96 &&
+          length(pos.xyz-center.xyz)<max(.5,.005*length(f.eye.xyz-center.xyz));
+        laneColour[lane]=vec4(hitColour,same?1:0);
+      }
+    }
+  }
+  barrier();
+}
+#endif
+void main(){
+  ivec2 xy=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,rowOffset);
+#ifdef COVERAGE_TILE
+  ivec2 qFine=xy;xy/=2;
+  shadeCoverageTile(xy,qFine);
+  if(any(notEqual(qFine&ivec2(1),ivec2(0))))return;
+#endif
+  if(any(greaterThanEqual(xy,imageSize(result))))return;
+  if(f.reference.w>0 && all(equal(xy,ivec2(0)))){
+    float fraction;
+    vec3 radiance=discLight(f.sun,f.tint,f.reference.xyz,vec3(0),vec3(0),vec3(0),vec4(0),vec4(0),vec4(0),false,true,fraction);
+    referenceLight=vec4(radiance,fraction);
+  }
+  vec4 center=texelFetch(surfaces[0],xy,0);
+  if(center.w<=0){
+#ifdef TRANSPORT_TERMS
+    pixels[evidenceIndex(xy)]=Evidence(uvec4(0),uvec4(0),uvec4(0),uvec4(0));
+#endif
+#ifdef DIRECT_AUDIT
+    imageStore(audit,xy,vec4(0));
+#endif
+    return;
+  }
+  int term=int(f.integrator.y);
+  int samples=int(f.coverageSettings.x);
+  float weightSum=0;
+  vec3 total[6]=vec3[6](vec3(0),vec3(0),vec3(0),vec3(0),vec3(0),vec3(0));
+  vec3 colour=vec3(0),floorLight=vec3(0);
+  vec3 centerNg=octDecode(texelFetch(surfaces[1],xy,0).xy);
+  if(samples==4 && f.coverageSettings.y>0 && continuousCoverage(xy,center,centerNg))samples=1;
+  float alpha=0,visibility=0;
+  bool eligible=true;
+  for(int i=0;i<=samples;++i){
+    // If a centre-owned silhouette misses all four subsamples, its true centre
+    // material remains available. Protected native pixels never enter this loop.
+    fine=samples==4 && i<samples;
+    float weight=fine?(1.0-f.coverageSettings.z)*.25:samples==4?f.coverageSettings.z:1.0;
+    if(i==samples && weightSum>0 && (samples==1 || weight==0))break;
+    if(i==samples && weightSum==0)weight=1; // no owned subpixel
+    if(weight<=0)continue;
+    ivec2 q=fine?2*xy+ivec2(i&1,i>>1):xy;
+    vec4 pos=materialAt(0,q);
+    if(pos.w<=0)continue;
+    float vis;vec3 ng;
+    Shading s;
+#ifdef COVERAGE_TILE
+    if(fine){
+      int lane=int(gl_LocalInvocationIndex)+(i&1)+8*(i>>1);
+      s=laneLight[lane];vis=0;
+      if(f.scales.z>0){
+        hitColour=laneColour[lane].rgb;
+        smoothable=laneColour[lane].a>0;ng=centerNg;
+      }
+    }else
+#endif
+      s=shade(q,pos,term,vis,ng);
+    total[0]+=weight*s.sun;total[1]+=weight*s.fire;total[2]+=weight*s.sky;
+    total[3]+=weight*s.specular;total[4]+=weight*s.bounce;total[5]+=weight*s.emission;
+    alpha+=weight*materialAt(4,q).a;visibility+=weight*vis;
+    floorLight+=weight*f.integrator.w*materialAt(2,q).rgb;
+    if(f.scales.z>0){
+      eligible=eligible && smoothable && dot(ng,centerNg)>.96 &&
+        length(pos.xyz-center.xyz)<max(.5,.005*length(f.eye.xyz-center.xyz));
+      colour+=weight*hitColour;
+    }
+    weightSum+=weight;
+  }
+  float inv=1.0/weightSum;
+  for(int i=0;i<6;++i)total[i]*=inv;
+  if(f.scales.z>0){
+    // Resolve before demodulation. At a four-sample material edge the
+    // product of mean albedo and mean irradiance omits their covariance.
+    colour*=inv;
+    vec3 denom=max(colour,vec3(1e-12));
+    imageStore(incident[0],xy,eligible?vec4(total[2]/denom,1):vec4(0));
+    imageStore(incident[1],xy,eligible?vec4(total[4]/denom,0):vec4(0));
+    imageStore(incident[2],xy,vec4(colour,0));
+  }
+  vec3 linear=total[0]+total[1]+total[2]+total[3]+total[4]+total[5]+floorLight*inv;
+  if(term>=1 && term<=6)linear=total[term-1];
+  if(term==7)linear=environmentLight(-normalize(f.eye.xyz-center.xyz),0);
+  if(term==8)linear=srgb(total[5]+total[0]+total[1]);
+  if(term==9 || term==10)linear=total[2];
+  if(term==11)linear=total[3];
+  if(f.scales.z>0 && eligible){
+    // Keep unfiltered direct/specular/emission separate. The next dispatch
+    // only adds reconstructed diffuse radiance; it never subtracts two
+    // independently quantized FP16 estimates of a coloured lighting term.
+    if(term==0)linear=total[0]+total[1]+total[3]+total[5]+floorLight*inv+
+                      (1-f.scales.z)*(total[2]+total[4]);
+    else if(term==3 || term==5)linear=(1-f.scales.z)*total[term-1];
+  }
+  imageStore(result,xy,vec4(linear,alpha*inv));
+#ifdef TRANSPORT_TERMS
+  uvec2 packed[6];
+  for(int i=0;i<6;++i)packed[i]=uvec2(packHalf2x16(total[i].xy),packHalf2x16(vec2(total[i].z,0)));
+  pixels[evidenceIndex(xy)]=Evidence(uvec4(packed[0],packed[1]),uvec4(packed[2],packed[3]),uvec4(packed[4],packed[5]),rayCounts);
+#endif
+#ifdef DIRECT_AUDIT
+  const vec3 lum=vec3(.2126,.7152,.0722);
+  uint code=sunQueries*257u+(traced-sunQueries);
+  uint bits=1024u+(code%30720u)+(code>=30720u?32768u:0u);
+  imageStore(audit,xy,vec4(dot(total[0],lum),visibility*inv,dot(total[1],lum),unpackHalf2x16(bits).x));
+#endif
+}

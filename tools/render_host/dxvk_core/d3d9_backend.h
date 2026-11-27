@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include <d3d9.h>
+#include "../../../src/d3d9/war3/effects/war3_game_sky.h"
 #include "../../../src/d3d9/war3/effects/war3_shadow_scene.h"
 #include "shadow_outcome.h"
 #include <array>
@@ -22,6 +23,8 @@
 #include "../d3d9_resource_registry.h"
 #include "host_surface_target_policy.h"
 
+namespace warvk::rt { class GeometryObserver; namespace core { struct RayDevice; class QueryTicket; } }
+namespace dxvk { class DxvkContext; }
 namespace warvk::host::dxvkcore {
 class D3D9Factory;
 
@@ -69,6 +72,14 @@ public:
     uint32_t blendOp = D3DBLENDOP_ADD, colorWriteMask = 15;
   };
   struct DrawState {
+#ifdef _WIN64
+    // Host-only annotation. The frozen draw packet never serializes this member.
+    uint32_t filmActorHandle=0;
+    bool gameSkybox=false;
+    // The map's surface material for this draw: generation << 32 | index
+    // (war3_surface_materials.h); 0 for none.
+    uint64_t surfaceMaterial=0;
+#endif
     uint32_t vertexBuffer = 0, indexBuffer = 0, texture = 0;
     // Host-resolved typed slots. The legacy draw bytes never serialize these;
     // each draw revalidates the connection's generation-bearing stage table.
@@ -291,7 +302,8 @@ public:
     std::array<uint64_t, ShaderSlots> vertexCookies{}, pixelCookies{};
   };
 
-  D3D9Backend();
+  explicit D3D9Backend(dxvk::war3::gamesky::Options productSky = {});
+  static dxvk::war3::gamesky::Options gameSkyOptions(void* peerProcess, uint32_t peerPid);
   ~D3D9Backend() noexcept;
   D3D9Backend(const D3D9Backend&) = delete;
   D3D9Backend& operator=(const D3D9Backend&) = delete;
@@ -307,7 +319,17 @@ public:
     uint32_t windowProcessId = 0, uint32_t windowThreadId = 0,
     const wchar_t* windowMarker = nullptr, bool diagnosticPresentedReadback = false,
     HANDLE authenticatedPeerProcess = nullptr, surface::Mode surfaceMode = surface::Mode::Peer,
-    const D3D9Factory* factory = nullptr, bool opaqueTarget = false, uint32_t interval = 0);
+    const D3D9Factory* factory = nullptr, bool opaqueTarget = false, uint32_t interval = 0,
+    std::string_view testMissing = {});
+  void startSceneExperiment(const wchar_t* directory,bool trace);
+  void finishSceneExperiment(uint32_t serial);
+  void fixtureDenseReference();
+  void settleFixtureWarmup();
+  void fixtureBeforeNative(dxvk::war3::effects::scene::FramePacket,dxvk::war3::effects::scene::ShadowPacket);
+  const rt::core::RayDevice* rayDevice() const;
+  dxvk::DxvkContext& beginRayCommands();
+  bool usesDescriptorBuffer() const;
+  bool testPendingRaySubmission(const rt::core::QueryTicket& ticket);
   // D3D9 Reset: every author buffer is already destroyed, unless keepResources
   // (the window's own resize keeps them). Waits for all GPU, resource and frame
   // retirement, then recreates the color/depth targets (and the swap chain
@@ -345,15 +367,20 @@ public:
   // constants occupy a distinct aligned slice until the original DXVK GPU and
   // resource-use retirement completes. One batch produces one submission.
   void drawBatch(const DrawState* states, uint32_t count, CasterIndexSpan* spans = nullptr, uint32_t waterMask = 0);
-  void beginWaterScene();
+  void beginWaterScene(const dxvk::war3::effects::scene::ShadowPacket& shadow);
+  void beginGeometryScene(uint64_t mapEpoch);
+  rt::GeometryObserver* geometryObserver() const { return m_geometry.get(); }
+  bool cinematicEnabled() const;
+  bool gameSkyEnabled() const;
   bool waterSceneEnabled() const;
+  bool filmActorOnly() const;
   void flushDraws();
   // Marks a draw already recorded this frame as a shadow caster: the pass
   // replays its vertex and index buffer at BeforeUi. A draw it cannot use is
   // counted in the frame's outcome, never an error of the draw itself.
   void addShadowCaster(const DrawState& state, const dxvk::war3::effects::scene::ShadowCaster& record,
       const dxvk::war3::effects::scene::ShadowCasterAlpha* alpha,
-                       uint64_t frameSerial, uint64_t mapEpoch, const CasterIndexSpan& span);
+                       uint64_t frameSerial, uint64_t mapEpoch, const CasterIndexSpan& span, unsigned batchIndex);
   // The frame ended without BeforeUi: its casters go with it.
   void endShadowFrame();
   // Runs the shadow pass and then the BeforeUi effect executors over the
@@ -409,13 +436,18 @@ public:
 private:
   struct Owner;
   struct PreparedDraw;
+  void observeDraw(const DrawState& state,const PreparedDraw& prepared,const d9::FixedFunctionState* fixed,bool first);
   PreparedDraw prepareDraw(const DrawState& state,const d9::FixedFunctionState* fixed, CasterIndexSpan* outputSpan);
+  void recordCinematicDraw(const DrawState& state,const PreparedDraw& prepared,uint32_t slot,bool batched,
+    const DrawState* previous,const d9::FixedFunctionState* fixed,bool waterDraw);
+  enum class CameraWinding { Inherit, Original, Reversed };
   void recordDraw(const DrawState& state, const PreparedDraw& prepared,
     uint32_t constantSlot, bool batched, const DrawState* previous,const d9::FixedFunctionState* fixed=nullptr,
-    bool waterDraw = false);
+    bool waterDraw = false, CameraWinding winding = CameraWinding::Inherit);
   enum class Admission { Work, WindowFaultCleanup };
   Owner& active(Admission admission = Admission::Work);
   void quarantine() noexcept;
+  std::unique_ptr<rt::GeometryObserver> m_geometry;
   std::unique_ptr<Owner> m_owner;
   Stats m_stats;
 };

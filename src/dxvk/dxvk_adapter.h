@@ -229,6 +229,12 @@ namespace dxvk {
      * \returns Device handle
      */
     Rc<DxvkDevice> createDevice();
+#ifdef _WIN64
+    // Per-create override at the Vulkan call boundary. The adapter and its
+    // cached capabilities remain shared with ordinary devices.
+    using CreateDeviceProc = VkResult (*)(void*, const VkDeviceCreateInfo&, VkDevice*);
+    Rc<DxvkDevice> createDevice(CreateDeviceProc proc, void* user);
+#endif
     
     /**
      * \brief Imports a foreign device

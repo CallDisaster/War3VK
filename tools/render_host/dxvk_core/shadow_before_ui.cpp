@@ -1,4 +1,7 @@
 #include "shadow_before_ui.h"
+#include <fstream>
+#include <filesystem>
+#include "nextgen/nextgen_runtime.h"
 #include "shadow_host_services.h"
 #include "../../../src/d3d9/war3/platform/war3_proxy_diag_block.h"
 
@@ -349,7 +352,13 @@ struct ShadowGpuTimers {
 };
 
 struct ShadowBeforeUi::State {
+  // Opt-in film registration evidence. Record the identity even if replay
+  // refused its geometry, so a missing shadow is distinguishable from a miss.
+  std::ofstream actorTrace;
+  unsigned actorTraceRows=0;
   explicit State(const dxvk::Rc<dxvk::DxvkDevice>& device) : device(device), pool(device) {
+    if(const auto* file=_wgetenv(L"WARVK_FILM_CASTER_WITNESS"))
+      actorTrace.open(std::filesystem::path(file),std::ios::out|std::ios::trunc);
     pool.admission = &admission;
     char value[8]{};
     // Off unless WARVK_D3D9_CASTER_QUANTIZE=1: in game (LostTemple, (4)生与死,
@@ -368,7 +377,7 @@ struct ShadowBeforeUi::State {
   // Created by the first run with a VolumetricLight record or a weather
   // medium. It reads the shadow pass's maps, so it is destroyed before it
   // (declared after it).
-  std::unique_ptr<dxvk::War3VolumetricLightPass> volumetric;
+  std::unique_ptr<dxvk::War3VolumetricLightPass> volumetric,legacyVolume;
   // Created by the first frame with water in view and the water surface on.
   // It reads the shadow pass's water images, so it goes before it too.
   std::unique_ptr<dxvk::War3WaterSurfacePass> water;
@@ -416,7 +425,7 @@ bool ShadowBeforeUi::layoutAgrees() {
   return agrees;
 }
 
-void ShadowBeforeUi::addCaster(const fx::scene::ShadowCaster& record, const ShadowCasterSource& source,
+unsigned ShadowBeforeUi::addCaster(const fx::scene::ShadowCaster& record, const ShadowCasterSource& source,
     uint64_t frameSerial, uint64_t mapEpoch, uint64_t deviceEpoch) {
   if (Audit().enabled) Audit().caster(record, source, frameSerial);
   fx::ShadowCasterGeometry geometry;
@@ -467,15 +476,29 @@ void ShadowBeforeUi::addCaster(const fx::scene::ShadowCaster& record, const Shad
   if (s.pass && s.hintSerial + 1 == frameSerial && s.hintMap == mapEpoch && s.hintDevice == deviceEpoch)
     geometry.admissionBase = s.pass->proxyAdmissionBase(cls, part);
   fx::scene::CasterLocalBounds world;
-  fx::AppendShadowCaster(s.scene, s.account, s.pool, record, geometry,
+  const auto refusal = fx::AppendShadowCaster(s.scene, s.account, s.pool, record, geometry,
       frameSerial, mapEpoch, deviceEpoch, &world);
+  if(s.actorTrace.is_open() && record.objectHandle && s.actorTraceRows<20000){
+    auto& out=s.actorTrace;++s.actorTraceRows;
+    out<<"{\"frame\":"<<frameSerial<<",\"handle\":"<<record.objectHandle
+       <<",\"casterClass\":"<<unsigned(cls)<<",\"flags\":"<<record.flags
+       <<",\"triangles\":"<<geometry.primitiveCount<<",\"refusal\":"<<unsigned(refusal)
+       <<",\"translation\":["<<record.world[12]<<','<<record.world[13]<<','<<record.world[14]<<']';
+    if(world.known){
+      out<<",\"bounds\":[";
+      for(unsigned j=0;j<6;++j){if(j)out<<',';out<<world.box[j];}
+      out<<']';
+    }
+    out<<"}\n";
+  }
   if (s.pool.budgetMiss) s.omit(world, cls, part);
+  return unsigned(refusal);
 }
 
 ShadowOutcome ShadowBeforeUi::run(const dxvk::Rc<dxvk::DxvkCommandList>& list,
     const dxvk::Rc<dxvk::DxvkImageView>& color, const dxvk::Rc<dxvk::DxvkImageView>& depth,
     const fx::scene::FramePacket& packet, const fx::scene::ShadowPacket& shadow,
-    bool inPlaceWater, uint64_t& skippedWaterPasses,
+    bool inPlaceWater, uint64_t& skippedWaterPasses, cinema::NextGenRuntime* cinematic,
     uint64_t frameSerial, uint64_t mapEpoch, uint64_t deviceEpoch, uint64_t presents,
     bool evidenceRing, shadowhost::CasterBoundsCounts& boundsCounts) {
   ShadowOutcome outcome;
@@ -547,6 +570,8 @@ ShadowOutcome ShadowBeforeUi::run(const dxvk::Rc<dxvk::DxvkCommandList>& list,
   diag::DecodeSunStyle(sunStyle, s.classView.readSun());
   dxvk::War3WaterSettings water;
   diag::DecodeWater(water, s.classView.readWater());
+  if (cinematic && cinematic->preWaterDone && sameFrame)
+    cinematic->gltf.renderShadowCasters(s.scene,s.pool,frameSerial,mapEpoch,deviceEpoch,cinematic->timers);
   fx::SealShadowScene(m_state->scene, shadow, m_state->account, frameSerial, mapEpoch, deviceEpoch);
   dxvk::War3PipelineInput input = fx::ShadowPipelineInput(color, depth, packet, shadow,
       std::move(m_state->scene), uint32_t(frameSerial % 3u), frameSerial, mapEpoch, deviceEpoch, classes,
@@ -555,8 +580,17 @@ ShadowOutcome ShadowBeforeUi::run(const dxvk::Rc<dxvk::DxvkCommandList>& list,
   const bool measure = evidenceRing || s.classView.perfWanted();
   if (measure) s.timers.begin(s.device, presents + 1);
   s.pass->setProxyTimestampWriter(&s.timers, measure ? ShadowGpuTimers::stamp : nullptr);
+  if (cinematic && cinematic->timers)
+    s.pass->setFilmTimestampWriter(cinematic->timers, [](void* owner, const auto&, unsigned index) {
+      auto& film = *static_cast<rt::FilmTimers*>(owner);
+      const auto pass = index < 2 ? rt::Pass::Map : rt::Pass::Receiver;
+      if (index % 2) film.stop(pass); else film.start(pass);
+    });
   s.pass->proxyOmittedParts().swap(s.omittedParts);
   m_state->pass->Run(list, input);
+  if(cinematic && cinematic->preWaterDone && cinematic->gltf.direct)
+    cinematic->gltf.direct->resolve(cinematic->gpu,color,cinematic->timers);
+  if (cinematic && cinematic->timers) s.pass->setFilmTimestampWriter(nullptr,nullptr);
   s.pass->proxyOmittedParts().swap(s.omittedParts);
   s.admission.finish(sameFrame ? s.pass->proxyFootprints() : fx::scene::CasterCascadeFootprints{});
   s.hintSerial = frameSerial;
@@ -567,21 +601,56 @@ ShadowOutcome ShadowBeforeUi::run(const dxvk::Rc<dxvk::DxvkCommandList>& list,
   // volumetric light, which lies over the water as over the land.
   const bool waterSurface = m_state->pass->waterFrame().valid && input.settings &&
                             input.settings->water.surfaceEnabled;
+  const auto* direct=cinematic && cinematic->preWaterDone?cinematic->gltf.direct.get():nullptr;
+  const auto protectedView=direct && direct->ready()?direct->legacy.target:dxvk::Rc<dxvk::DxvkImageView>();
   if (waterSurface && inPlaceWater) ++skippedWaterPasses;
-  if (waterSurface && !inPlaceWater) {
+  if (waterSurface && !inPlaceWater && !(cinematic && cinematic->config.current.actorOnly)) {
     if (!m_state->water)
       m_state->water = std::make_unique<dxvk::War3WaterSurfacePass>(m_state->device, m_state->pass.get());
     m_state->water->Run(list, input);
+    if(protectedView){
+      input.colorView=protectedView;m_state->water->Run(list,input);input.colorView=color;
+    }
   }
   // The volumetric light, as the x86 device registers it: after the shadow
   // pass, with the same input - the maps it reads are this run's, and the sun
   // it lights with is the one the shadow pass resolved into input.lighting.
   // It runs for the authored light and for the weather medium.
   const bool volumetric = fx::VolumetricRuns(packet, shadow);
+  if(cinematic && cinematic->look.mist){
+    dxvk::War3CsmData csm{};dxvk::Vector4 light,up;uint32_t resolution=0;
+    auto& receive=cinematic->mistShadow;
+    if(s.pass->GetVolumetricShadowSnapshot(frameSerial,receive.depth,csm,resolution,light,up)){
+      const auto& sun=cinematic->look.u.sun;
+      receive.sunAgreement=-(light.x*sun.x+light.y*sun.y+light.z*sun.z);
+      // A legacy shadow-elevation override may aim the map at a different sun.
+      receive.count=receive.sunAgreement>=.99999f?std::min(csm.cascadeCount,4u):0u;
+      for(uint32_t i=0;i<receive.count;i++)receive.matrices[i]=csm.cascades[i].lightViewProj;
+    }
+    if(s.actorTrace.is_open() && s.actorTraceRows<20000){
+      auto& out=s.actorTrace;++s.actorTraceRows;
+      out<<"{\"frame\":"<<frameSerial<<",\"resolution\":"<<resolution<<",\"sameFrame\":"<<int(sameFrame)
+         <<",\"sunAgreement\":"<<receive.sunAgreement<<",\"cascades\":[";
+      for(unsigned i=0;i<receive.count;++i){
+        if(i)out<<',';
+        const auto& c=csm.cascades[i];out<<"{\"worldUnitsPerTexel\":"<<c.texelSize<<",\"fromWorld\":[";
+        for(unsigned k=0;k<16;++k){if(k)out<<',';out<<c.lightViewProj.data[k/4][k%4];}
+        out<<"]}";
+      }
+      out<<"]}\n"<<std::flush;
+    }
+  }
+  if (cinematic) cinematic->compose(color,depth);
   if (volumetric) {
     if (!m_state->volumetric)
       m_state->volumetric = std::make_unique<dxvk::War3VolumetricLightPass>(m_state->device, m_state->pass.get());
+    if (cinematic && cinematic->look.volumetricOverride && input.lighting)
+      input.lighting->sunColor = input.lighting->sunColor * cinematic->look.volumeTint;
     m_state->volumetric->Run(list, input);
+    if(protectedView){
+      if(!s.legacyVolume)s.legacyVolume=std::make_unique<dxvk::War3VolumetricLightPass>(s.device,s.pass.get());
+      input.colorView=protectedView;s.legacyVolume->Run(list,input);input.colorView=color;
+    }
   }
 
   fx::ShadowRunFacts run = fx::ShadowRunFactsOf(*m_state->pass);

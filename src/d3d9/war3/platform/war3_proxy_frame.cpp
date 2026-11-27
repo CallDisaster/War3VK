@@ -5,8 +5,10 @@
 #include "war3_proxy_frame.h"
 
 #include "war3_player_settings.h"
+#include "../effects/war3_game_sky.h"
 #include "war3_proxy_casters.h"
 #include "war3_proxy_diag.h"
+#include "war3_proxy_materials.h"
 #include "war3_proxy_mode.h"
 #include "war3_proxy_status.h"
 #include "../core/war3_internal_test_config.h"
@@ -19,6 +21,7 @@
 #include "../render/war3_shadow_lifecycle.h"
 #include "../render/war3_weather_runtime.h"
 #include "../state/war3_fog_volume.h"
+#include "../tools/war3_live_link.h"
 #include "../tools/war3_diagnostics_hub.h"
 #include "../../d3d9_war3_light.h"
 #include "../../d3d9_war3_pipeline.h"
@@ -32,6 +35,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 
 namespace dxvk::war3::proxy {
@@ -41,6 +47,7 @@ namespace {
 namespace scene = effects::scene;
 
 struct State {
+  bool physicalSky = false;
   bool connected = false;
   // Inside the game's world RenderScene, whether or not markers are sent.
   bool inWorldScene = false;
@@ -277,12 +284,19 @@ Wants Decide(const War3RenderSettings& settings) {
   // In process the shadow pass is part of every BeforeUi insertion: it also
   // resolves the frame's sun for the passes after it.
   wants.shadowReceiver = beforeUi && moduleShadowReceiver;
-  wants.any = beforeUi;
+  wants.any = beforeUi || g.physicalSky;
   return wants;
 }
 
 bool SendShadowRecords(const War3RenderSettings& settings, const Wants& wants) {
-  if (!Record(scene::LightingSchema, scene::EncodeLighting(effects::LightingFromSettings(settings)),
+  auto lighting=effects::LightingFromSettings(settings);
+  if (g.physicalSky) {
+    // The game draws used this resolved mailbox value. A second clock in
+    // the host could produce a different sun for the CSM on the same frame.
+    lighting.celestialMotionEnabled=0;
+    lighting.timeColorGradingEnabled=0;
+  }
+  if (!Record(scene::LightingSchema, scene::EncodeLighting(lighting),
               "Lighting record"))
     return false;
 
@@ -401,8 +415,14 @@ void InsertBeforeUi(bool atPresent) {
     return;
   if (wants.shadowReceiver && !SendShadowRecords(g.settings, wants))
     return;
+  if (g.physicalSky && !wants.shadowReceiver) {
+    auto lighting=effects::LightingFromSettings(g.settings);
+    lighting.shadowsEnabled=0;
+    if (!Record(scene::LightingSchema,scene::EncodeLighting(lighting),"Sky lighting record"))
+      return;
+  }
   // The pass resolves the sun whenever it has shadows or an outline to draw.
-  if (wants.shadowReceiver && (g.settings.shadows.enabled || g.settings.occludedOutline.enabled)) {
+  if (g.physicalSky || (wants.shadowReceiver && (g.settings.shadows.enabled || g.settings.occludedOutline.enabled))) {
     g.sun = g.sunCycle.Resolve(&g.settings, War3RenderState::GetGameTime(),
                                std::chrono::steady_clock::now());
     g.haveSun = true;
@@ -488,8 +508,68 @@ void ResolveSettings() {
   g.settingsRevision = mailbox->appliedRevision;
 }
 
+// Automatic mode owns this per-game-PID directory. The first host often
+// handles the menu and exits; later devices use host.log.1, .2, etc. Append
+// only to the closed primary file, never to the active child's write handle.
+std::filesystem::path AutoLogDirectory() {
+  wchar_t path[MAX_PATH]{};
+  DWORD n=GetEnvironmentVariableW(L"WARVK_D3D9_AUTO_LOG",path,MAX_PATH);
+  if (!n || n>=MAX_PATH) return {};
+  std::filesystem::path dir(path);
+  auto suffix=L"-"+std::to_wstring(GetCurrentProcessId());
+  auto run=dir.filename().wstring();
+  return run.size()>suffix.size() && run.compare(run.size()-suffix.size(),suffix.size(),suffix)==0
+      ? dir : std::filesystem::path{};
+}
+
+void LogCasterDisposition(uint64_t count) {
+  const auto dir=AutoLogDirectory();
+  if (dir.empty()) return;
+  HANDLE file=CreateFileW((dir/L"host.log").c_str(),FILE_APPEND_DATA,FILE_SHARE_READ,nullptr,
+                          OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if (file==INVALID_HANDLE_VALUE) return; // the normal product log also has this counter
+  char row[144];
+  int size=std::snprintf(row,sizeof(row),"W1 x86 caster classification: gamePid=%lu frontRefusedNotRequired=%llu\r\n",
+      GetCurrentProcessId(),static_cast<unsigned long long>(count));
+  DWORD written;
+  if (size>0 && size<int(sizeof(row))) WriteFile(file,row,DWORD(size),&written,nullptr);
+  CloseHandle(file);
+}
+
+// Opt-in owner-thread CPU time. Keep the raw quantized Windows time and cycles;
+// Present-to-Present wall time includes waits, and is a separate column.
+void SampleSurveyCpu(const warvk::diag::GameFrame& frame) {
+  static const bool enabled=[] { wchar_t v[2]{};
+    return GetEnvironmentVariableW(L"WARVK_W1_FRAME_CPU",v,2)==1 && v[0]==L'1'; }();
+  if (!enabled) return;
+  static std::ofstream csv;
+  static DWORD previousThread=0;
+  static uint64_t previousTime=0,previousCycles=0;
+  static uint32_t previousFrame=0;
+  static bool previousWorld=false;
+  FILETIME created,ended,kernel,user;
+  ULONG64 cycles=0;
+  const HANDLE thread=GetCurrentThread();
+  if (!GetThreadTimes(thread,&created,&ended,&kernel,&user) || !QueryThreadCycleTime(thread,&cycles)) return;
+  auto ticks=[](FILETIME t) {return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+  uint64_t now=ticks(user)+ticks(kernel);
+  bool world=frame.flags&1;
+  if (previousWorld && world && previousThread==GetCurrentThreadId() && frame.frame==previousFrame+1) {
+    if (!csv.is_open()) {
+      auto dir=AutoLogDirectory();
+      if (dir.empty()) return;
+      csv.open(dir/L"w1-frame-cpu.csv",std::ios::app);
+    }
+    csv<<frame.frame<<','<<now-previousTime<<','<<cycles-previousCycles<<','<<frame.intervalUs<<'\n';
+    if (frame.frame%256==0) csv.flush();
+  }
+  previousWorld=world; previousThread=GetCurrentThreadId(); previousFrame=frame.frame;
+  previousTime=now; previousCycles=cycles;
+}
+
 void LogCasters() {
   const CasterStatus& casters = CastersStatus();
+  LogCasterDisposition(casters.skipped[uint32_t(CasterSkip::FrontRefused)]);
   std::string skipped;
   for (uint64_t count : casters.skipped)
     skipped += str::format(skipped.empty() ? "" : ",", count);
@@ -500,6 +580,7 @@ void LogCasters() {
                            " worldObjects=", casters.worldObjects, " units=", casters.units,
                            " water=", casters.water,
                            " dynamicBytes=", casters.dynamicBytes,
+                           " frontRefusedNotRequired=", casters.skipped[uint32_t(CasterSkip::FrontRefused)],
                            " omittedFrames=", casters.omittedFrames, " skipped=[", skipped, "]",
                            " withHandle=", casters.withHandle, " unitsWithHandle=", casters.unitsWithHandle,
                            " outlineMatched=", casters.outlineMatched));
@@ -523,7 +604,7 @@ void SendWorldLighting(bool active) {
   const auto finite3 = [](const Vector4& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
   };
-  if (!sun.enabled) {
+  if (!sun.enabled || (g.physicalSky && sun.direction.z >= 0)) {
     lighting.sunMode = 1u;
   } else if ((sun.direction.x != 0.0f || sun.direction.y != 0.0f || sun.direction.z != 0.0f) &&
              finite3(sun.direction) && finite3(sun.color) && std::isfinite(sun.intensity)) {
@@ -578,6 +659,8 @@ std::shared_ptr<War3RenderSettingsMailbox> FrameSettingsMailbox() {
 
 void FrameConnect() {
   DiagConnect();
+  g.physicalSky = gamesky::load(player::DefaultSettingsPath()).enabled;
+  Logger::info(str::format("WarVK proxy mode: physical sky enabled=", int(g.physicalSky)));
   FrameSettingsMailbox();
   g.connected = true;
   g.inWorldScene = false;
@@ -753,6 +836,18 @@ void FrameDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   // "in game" signal comes from it.
   if (g.inWorldScene) {
     SampleCamera(device);
+    // Deferred sky batches retain their engine tag after WorldDispatch returns.
+    bool skyTagged = false;
+    if (g.physicalSky && Sending() && War3RenderState::CurrentLayer()!=War3RenderLayer::UI &&
+        (War3RenderState::IsSkyboxPhase() ||
+         (War3RenderState::GetStage()<0 && War3RenderState::GetCurrentBatchTag()==War3BatchTag::Skybox))) {
+      skyTagged = Sent(AnnotateNextDraw(gamesky::DrawTagSchema,gamesky::SkyboxTag.data(),sizeof(gamesky::SkyboxTag)), "Skybox DrawTag");
+    }
+    // A type the map gave a surface material: its tag goes with it. A draw's
+    // records go in ascending schema order (the front refuses any other), so
+    // the DrawTag comes before the caster's record, and a draw has one DrawTag.
+    if (!skyTagged && Sending())
+      Sent(MaterialsDraw(device, facts), "Material DrawTag");
     // A world draw may cast a shadow: its record goes with it.
     if (Sending())
       Sent(CastersDraw(device, facts), "ShadowCaster record");
@@ -800,13 +895,24 @@ void PublishDiagnosticFrame() {
   out.admittedBytes = counts.admittedBytes;
   out.casterBytes = uint32_t(casters.dynamicBytes - castersBefore.dynamicBytes);
   out.timeOfDay = War3RenderState::GetGameTime();
+  SampleSurveyCpu(out);
   DiagGameFrame(out);
   lastPresent = now;
   before = status;
   castersBefore = casters;
 }
 
-void FramePresent(IDirect3DDevice9*) {
+void FramePresent(IDirect3DDevice9* device) {
+  if (tools::livelink::enabled() && g.haveCamera) {
+    D3DDEVICE_CREATION_PARAMETERS creation{};
+    RECT window{};
+    if (device && SUCCEEDED(device->GetCreationParameters(&creation)) &&
+        GetClientRect(creation.hFocusWindow,&window)) {
+      const auto& c=g.camera;
+      tools::livelink::publish(c.view.data(),c.projection.data(),c.x,c.y,c.width,c.height,
+          window.right-window.left,window.bottom-window.top);
+    }
+  }
   if (Sending() && g.tracker.canInsertBeforeUi())
     InsertBeforeUi(true);
   if (g.connected)

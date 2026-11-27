@@ -1,0 +1,119 @@
+@FIXED_FUNCTION@
+
+// A map-authored surface material on a game draw (war3_surface_materials.h).
+// The game's own texture stages run on an unlit diffuse and give the base
+// colour and alpha; the sun is lit per pixel through the material's normal
+// map with a GGX highlight, the ambient light is darkened by its occlusion.
+// With a flat normal map, roughness 1 and no metal this is the game's own
+// Gouraud lighting evaluated per pixel. Fog and the alpha test are the game's.
+layout(location = 12) in vec4 materialView;
+layout(location = 13) in vec4 materialDiffuse;
+layout(location = 14) in vec4 materialAmbient;
+layout(location = 15) in vec4 materialSun;
+layout(set = 0, binding = 40, scalar) uniform SurfaceMaterial {
+    vec4 factors;  // normal scale, green sign along +v, roughness, metallic
+    vec4 more;     // occlusion, specular, has a normal map, has an orm map
+    vec4 view;     // x: 0 lit, 1 normal, 2 roughness, 3 metalness, 4 occlusion, 5 base colour
+} material;
+layout(set = 0, binding = 41) uniform texture2D materialNormal;
+layout(set = 0, binding = 42) uniform texture2D materialOrm;
+
+const float MaterialPi = 3.14159265359;
+
+// Tangent frame from screen derivatives (no stored tangents in MDX): the
+// surface gradients of u and v (Schueler's cotangent frame). Dividing by the
+// sign of the screen-to-surface determinant keeps it right for either screen
+// orientation; mirrored texture coordinates come out of the gradients.
+mat3 materialFrame(vec3 N, vec3 p, vec2 uv) {
+    vec3 dp1 = dFdx(p), dp2 = dFdy(p);
+    vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N), dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float det = dot(dp1, dp2perp);
+    float scale = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-30)) * (det < 0.0 ? -1.0 : 1.0);
+    return mat3(T * scale, B * scale, N);
+}
+
+vec2 materialEnvironment(float roughness, float NoV) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    return vec2(-1.04, 1.04) * a004 + r.zw;
+}
+
+void main() {
+    in_Color0 = vec4(1.0, 1.0, 1.0, materialDiffuse.a);
+    TextureStageState state;
+    state.current = in_Color0;
+    state.temp = vec4(0.0);
+    state.previousStageTextureVal = vec4(0.0);
+    state = runTextureStage(0, state);
+    state = runTextureStage(1, state);
+    state = runTextureStage(2, state);
+    state = runTextureStage(3, state);
+    state = runTextureStage(4, state);
+    state = runTextureStage(5, state);
+    state = runTextureStage(6, state);
+    state = runTextureStage(7, state);
+    vec4 base = state.current;
+
+    vec3 P = materialView.xyz;
+    vec3 V = normalize(-P);
+    vec3 L = vec3(materialView.w, materialAmbient.w, materialSun.w);
+    L = dot(L, L) > 1e-8 ? normalize(L) : vec3(0.0);
+    vec3 N = in_Normal.xyz;
+    N = dot(N, N) > 1e-12 ? normalize(N) : V;
+    // The side the eye sees: a two-sided card shows its back.
+    vec3 face = cross(dFdx(P), dFdy(P));
+    face = dot(face, face) > 1e-24 ? normalize(face) : N;
+    if (dot(face, V) < 0.0) face = -face;
+    if (dot(N, face) < 0.0) N = -N;
+
+    vec2 uv = in_Texcoord0.xy;
+    // The base texture's own sampler: its wrap and filtering.
+#define MATERIAL_SAMPLER sampler_heap[loadSamplerHeapIndex(0u)]
+    if (material.more.z > 0.5) {
+        vec3 t = texture(sampler2D(materialNormal, MATERIAL_SAMPLER), uv).xyz * 2.0 - 1.0;
+        t.xy *= material.factors.x;
+        t.y *= material.factors.y;
+        N = normalize(materialFrame(N, P, uv) * t);
+    }
+    float occlusion = 1.0, roughness = material.factors.z, metal = 0.0;
+    if (material.more.w > 0.5) {
+        vec3 orm = texture(sampler2D(materialOrm, MATERIAL_SAMPLER), uv).rgb;
+        occlusion = mix(1.0, orm.r, material.more.x);
+        roughness *= orm.g;
+        metal = orm.b * material.factors.w;
+    }
+    roughness = clamp(roughness, 0.045, 1.0);
+    metal = clamp(metal, 0.0, 1.0);
+
+    float NoL = clamp(dot(N, L), 0.0, 1.0);
+    float NoV = max(dot(N, V), 1e-3);
+    vec3 H = normalize(L + V);
+    float NoH = clamp(dot(N, H), 0.0, 1.0);
+    float a = roughness * roughness, a2 = a * a;
+    float dd = NoH * NoH * (a2 - 1.0) + 1.0;
+    float D = a2 / (MaterialPi * dd * dd);
+    float Vis = 0.5 / (NoL * sqrt(NoV * NoV * (1.0 - a2) + a2) + NoV * sqrt(NoL * NoL * (1.0 - a2) + a2) + 1e-5);
+    vec3 F0 = mix(vec3(0.04), base.rgb, metal);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(V, H), 0.0, 1.0), 5.0);
+    // The game's light sum with the pixel's normal, clamped as the game clamps it.
+    vec3 diffuse = clamp(materialAmbient.rgb * occlusion + materialSun.rgb * NoL * (1.0 - metal), 0.0, 1.0);
+    vec3 highlight = MaterialPi * D * Vis * F * NoL * materialSun.rgb * material.more.y;
+    vec2 env = materialEnvironment(roughness, NoV);
+    vec3 sky = materialAmbient.rgb * occlusion * (F0 * env.x + env.y) * material.more.y;
+    vec3 color = base.rgb * diffuse + highlight + sky;
+
+    int view = int(material.view.x + 0.5);
+    if (view == 1) color = N * 0.5 + 0.5;
+    else if (view == 2) color = vec3(roughness);
+    else if (view == 3) color = vec3(metal);
+    else if (view == 4) color = vec3(occlusion);
+    else if (view == 5) color = base.rgb;
+
+    out_Color0 = calculateFog(gl_FragCoord, vec4(color, base.a));
+    alphaTest();
+}

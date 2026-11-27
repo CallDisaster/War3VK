@@ -7,6 +7,7 @@
 #include "../render/war3_shadow_runtime_bridge.h"
 
 #include <nlohmann/json.hpp>
+#include "war3_capture_destination.h"
 
 #include <algorithm>
 #include <chrono>
@@ -623,6 +624,17 @@ bool ProcessPendingFrameCaptureWith(const CaptureToBmp& captureToBmp,
   }
 
   std::filesystem::path outputPath(result.outputPath);
+  CaptureDestination destination;
+  if (memoryRequest) {
+    const auto folder = GameFolder();
+    if (folder.empty() || !destination.pin(folder / "WarVK" / "Temp", outputPath)) {
+      result.error = "capture output must be a regular BMP in WarVK/Temp";
+      CompletePendingMemoryRequest(memoryRequest, result);
+      if (outResult) *outResult = result;
+      return true;
+    }
+    outputPath = destination.output;
+  }
   std::error_code ec;
   if (!outputPath.is_absolute())
     outputPath = std::filesystem::absolute(outputPath, ec);

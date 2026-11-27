@@ -1,0 +1,35 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "war3_cinematic_sampler.glsl"
+layout(local_size_x=64) in;
+layout(binding=1) uniform texture2D environment;
+layout(binding=8,rgba32f) writeonly uniform image2D samples;
+layout(std140,binding=0) uniform Sampling {ivec4 settings;};
+const vec3 luminance=vec3(.2126,.7152,.0722);
+float mass(ivec2 p,int level){return max(0,dot(texelFetch(sampler2D(environment,linearSampler),p,level).rgb,luminance));}
+int choose(inout float u,float a,float b){
+  float s=(a+b)>0?a/(a+b):.5;
+  if(u<s){u/=max(s,1e-20);return 0;}
+  u=(u-s)/max(1-s,1e-20);return 1;
+}
+void main(){
+  int index=int(gl_GlobalInvocationID.x);
+  if(index>=settings.x)return;
+  const float pi=3.14159265359;
+  vec2 u=vec2((index+.5)/settings.x,fract(float(bitfieldReverse(uint(index)))*2.32830643654e-10+.317837));
+  int levels=textureQueryLevels(sampler2D(environment,linearSampler));
+  ivec2 p=ivec2(0);
+  for(int level=levels-2;level>=0;--level){
+    p*=2;
+    ivec2 size=textureSize(sampler2D(environment,linearSampler),level);
+    bool splitY=size.y>1;
+    float a=mass(p,level),b=mass(p+ivec2(1,0),level);
+    float c=splitY?mass(p+ivec2(0,1),level):0,d=splitY?mass(p+1,level):0;
+    int row=splitY?choose(u.y,a+b,c+d):0;
+    p+=ivec2(choose(u.x,row==0?a:c,row==0?b:d),row);
+  }
+  ivec2 size=textureSize(sampler2D(environment,linearSampler),0);
+  vec2 uv=(vec2(p)+clamp(u,vec2(.00001),vec2(.99999)))/size;
+  float z=uv.y*2-1,az=(uv.x-.5)*2*pi,r=sqrt(max(0,1-z*z));
+  imageStore(samples,ivec2(index,0),vec4(r*cos(az),r*sin(az),z,mass(p,0)/(4*pi*max(1e-10,mass(ivec2(0),levels-1)))));
+}

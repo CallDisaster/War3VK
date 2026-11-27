@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "war3_cinematic_frame.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=1) uniform texture2D currentLight;
+layout(binding=2) uniform texture2D cloudDistance;
+layout(binding=3) uniform texture2D previousLight;
+layout(binding=8,rgba16f) writeonly uniform image2D resolvedLight;
+#include "war3_cinematic_sampler.glsl"
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(resolvedLight);
+    if(any(greaterThanEqual(p,size))) return;
+    vec4 cur=texelFetch(sampler2D(currentLight,linearSampler),p,0);
+    vec2 pixel=(p+.5)/vec2(size)*cinema.film.zw;
+    float t=texelFetch(sampler2D(cloudDistance,linearSampler),p,0).r;
+    // Reproject the cloud's opacity-weighted distance. Using far-plane depth
+    // here would make nearby banks drag across the sky when the camera moves.
+    vec3 world=cinema.eyeTime.xyz+viewRay(pixel)*t;
+    vec4 clip=vec4(world,1)*cinema.previousViewProj;
+    vec2 prevPixel=(clip.xy/max(clip.w,1e-7)*vec2(.5,-.5)+.5)*cinema.viewport.zw+cinema.viewport.xy+.5;
+    vec2 uv=prevPixel/cinema.film.zw;
+    if(cinema.cloudQuality.w>0.0 && clip.w>0.0 && all(greaterThanEqual(uv,vec2(0))) && all(lessThanEqual(uv,vec2(1)))) {
+        // Reject stale opacity at disocclusions and bound color by this frame's neighborhood.
+        vec4 lo=cur,hi=cur;
+        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+            vec4 n=texelFetch(sampler2D(currentLight,linearSampler),clamp(p+ivec2(x,y),ivec2(0),size-1),0);
+            lo=min(lo,n); hi=max(hi,n);
+        }
+        vec4 history=textureLod(sampler2D(previousLight,linearSampler),uv,0);
+        cur=mix(cur,clamp(history,lo,hi),.82*(1.0-smoothstep(.03,.23,abs(cur.a-history.a))));
+    }
+    imageStore(resolvedLight,p,cur);
+}

@@ -1,0 +1,30 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "warvk_spectral.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=5) uniform texture3D multiLut;
+layout(rgba32f,binding=8) writeonly uniform image3D partialXYZ;
+void main(){
+    ivec3 p=ivec3(gl_GlobalInvocationID),size=imageSize(partialXYZ);
+    if(any(greaterThanEqual(p,size)))return;
+    vec3 d=domeDirection((vec2(p.xy)+.5)/vec2(size.xy));float c=dot(d,cinema.sun.xyz);
+    float h=clamp(cinema.altitude.x+(cinema.eyeTime.z-cinema.altitude.y)*cinema.altitude.z,groundH()+.0001,99.99);
+    float end=flight(h,d.z);Bands b=coefficients(p.z);vec4 tv=vec4(1),rad=vec4(0);
+    for(int i=0;i<64;i++){
+        float u=(i+.5)/64.,t=end*u*u,dt=end*(2.*u/64.);
+        float z=pathHeight(h,d.z,t),ms=solarMu(h,cinema.sun.z,t,c,z);
+        vec4 rho=densities(z);float bg=exp(-z/2.);vec4 ext=extinction(b,rho,bg);
+        vec3 uv=vec3(gridUv(z,ms,vec2(64,32)),(p.z+.5)/size.z);
+        vec4 source=sourceScattering(b,rho,bg,c,true)*directT(b,z,ms)+
+          float(atm.profile.w!=1.)*sourceScattering(b,rho,bg,c,false)*textureLod(sampler3D(multiLut,linearSampler),uv,0);
+        rad+=tv*segment(ext,dt)*source;tv*=exp(-ext*dt);
+    }
+    if(hitsGround(h,d.z)){
+        float ms=solarMu(h,cinema.sun.z,end,c,groundH());
+        vec3 uv=vec3(gridUv(groundH(),ms,vec2(64,32)),(p.z+.5)/size.z);
+        rad+=tv*atm.layer.z*(directT(b,groundH(),ms)*(max(0.,ms)/skyPi)+textureLod(sampler3D(multiLut,linearSampler),uv,0));
+    }
+    vec3 xyz=vec3(0);
+    for(int j=0;j<4;j++)xyz+=xyzWeight(p.z*4+j)*rad[j];
+    imageStore(partialXYZ,p,vec4(xyz,0));
+}

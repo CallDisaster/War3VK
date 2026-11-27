@@ -1,0 +1,26 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+#include "war3_cinematic_sampler.glsl"
+#include "warvk_spectral_planet.glsl"
+#include "warvk_catalog.glsl"
+layout(local_size_x=64) in;
+layout(rgba32f,binding=8) writeonly uniform image2D result;
+shared vec3 radiance[64];
+void main(){
+    int x=int(gl_LocalInvocationID.x);
+    vec3 sum=vec3(0);
+    // Equal solid angles above the geometric horizon. The mip averages
+    // integrated map radiance over each angular cell.
+    for(int y=0;y<32;y++){
+        float mu=(float(y)+.5)/32.;
+        vec3 d=equatorial(domeDirection(vec2((x+.5)/64.,asin(mu)/skyPi+.5)));
+        vec2 uv=vec2(fract(.5-atan(d.y,d.x)/(2.*skyPi)),.5-asin(clamp(d.z,-1.,1.))/skyPi);
+        sum+=textureLod(sampler2D(skyAtlas,linearSampler),uv,
+                        log2(float(textureSize(sampler2D(skyAtlas,linearSampler),0).x)/128.)).rgb;
+    }
+    radiance[x]=sum/(2.*64.*32.);
+    barrier();
+    for(int i=32;i>0;i/=2){if(x<i)radiance[x]+=radiance[x+i];barrier();}
+    if(x==0)imageStore(result,ivec2(0),vec4(radiance[0]+cat.brightFlux.rgb*cat.style.w,1));
+}

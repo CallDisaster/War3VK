@@ -1,0 +1,53 @@
+#version 460
+// A map cloud bank's billow field, baked once for warvk_game_sky.frag
+// (bankSample). Evaluating three octaves of hashed value noise about 17 times
+// a pixel cost 0.35 ms with the sea filling the screen (11-27); one filtered
+// fetch replaces each evaluation.
+// - Field: three octaves of value noise, then smoothstep(.22,.82), as the
+//   shader's old per-pixel bankField.
+// - The octaves are turned and scaled by integer matrices (a,-b;b,a), so that
+//   every octave wraps with the same 32-cell tile and none repeats inside it:
+//   (2,-1;1,2) x2.24 at 26.6 degrees and (4,-1;1,4) x4.12 at 14.0 degrees,
+//   against the old x2.03 and x4.12 (x5 for the third gave 16% steeper slopes).
+// - x holds the field, y and z its forward differences over the old normal
+//   step (.06 cell), so the lighting keeps the per-pixel version's softness.
+// - One repeated texel at each end lets the clamp sampler filter across the wrap.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=8,rgba16f) uniform writeonly image2D field;
+const int period=32;
+const float normalStep=.06;
+// Hoskins hash12, as warvk_game_sky.frag's seaHash.
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+ivec2 floorDiv(ivec2 a,int b){return ivec2(floor(vec2(a)/float(b)));}
+// An octave works in coordinates p=A*q+offset with A=(a,-b;b,a), whose
+// adjugate is (a,b;-b,a) and determinant a*a+b*b. Lattice point i and
+// i+A*period*k are the same point of the tile; fold i to one representative
+// with exact integer arithmetic.
+ivec2 fold(ivec2 i,int a,int b){
+    int det=a*a+b*b;
+    ivec2 k=floorDiv(ivec2(a*i.x+b*i.y,-b*i.x+a*i.y),det*period);
+    return i-period*ivec2(a*k.x-b*k.y,b*k.x+a*k.y);
+}
+float octave(vec2 q,int a,int b,vec2 offset,float seed){
+    vec2 p=vec2(a*q.x-b*q.y,b*q.x+a*q.y)+offset;
+    ivec2 i=ivec2(floor(p));
+    vec2 f=fract(p),u=f*f*(3.-2.*f);
+    float v00=hash(vec2(fold(i,a,b))+seed),v10=hash(vec2(fold(i+ivec2(1,0),a,b))+seed);
+    float v01=hash(vec2(fold(i+ivec2(0,1),a,b))+seed),v11=hash(vec2(fold(i+ivec2(1,1),a,b))+seed);
+    return mix(mix(v00,v10,u.x),mix(v01,v11,u.x),u.y);
+}
+float billows(vec2 q){
+    float s=.5*octave(q,1,0,vec2(0),0.)
+           +.25*octave(q,2,1,vec2(17.1,-9.3),71.)
+           +.125*octave(q,4,1,vec2(5.7,23.9),149.);
+    return smoothstep(.22,.82,s/.875);
+}
+void main(){
+    ivec2 t=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size=imageSize(field);
+    if(any(greaterThanEqual(t,size))) return;
+    vec2 q=fract((vec2(t)-.5)/vec2(size-2))*float(period);
+    float b=billows(q);
+    imageStore(field,t,vec4(b,(billows(q+vec2(normalStep,0))-b)/normalStep,
+                              (billows(q+vec2(0,normalStep))-b)/normalStep,0.));
+}

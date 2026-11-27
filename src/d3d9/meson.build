@@ -115,6 +115,9 @@ d3d9_src = [
   'war3/war3.cpp',
   'war3/bridge/war3_visual_bridge_v1.cpp',
   'war3/japi/war3_japi_v1.cpp',
+  'war3/game/war3_camera_limits.cpp',
+  'war3/game/war3_geoset_rings.cpp',
+  'war3/game/war3_far_doodads.cpp',
   'war3/japi/war3_module_loader.cpp',
   'war3/core/war3_memory.cpp',
   'war3/core/war3_crash_handler.cpp',
@@ -125,6 +128,7 @@ d3d9_src = [
   'war3/platform/war3_proxy_casters.cpp',
   'war3/platform/war3_proxy_diag.cpp',
   'war3/platform/war3_proxy_frame.cpp',
+  'war3/platform/war3_proxy_materials.cpp',
   'war3/platform/war3_proxy_auto.cpp',
   'war3/platform/war3_proxy_mode.cpp',
   'war3/platform/war3_proxy_overlay.cpp',
@@ -184,6 +188,8 @@ d3d9_src = [
   'war3/tools/war3_resource_residency_census.cpp',
   'war3/tools/war3_diagnostics_hub.cpp',
   'war3/tools/war3_control_plane.cpp',
+  'war3/tools/war3_live_link.cpp',
+  'war3/tools/war3_live_transport.cpp',
   'war3/tools/war3_frame_capture.cpp',
   'war3/tools/war3_async_screenshot.cpp',
   'war3/tools/war3_frame_evidence.cpp',
@@ -741,6 +747,33 @@ war3_skin_palette_admission_test = executable(
 )
 test('war3_skin_palette_admission', war3_skin_palette_admission_test, timeout : 30)
 
+war3_camera_limits_test = executable(
+  'war3_camera_limits_test',
+  ['war3/game/tests/war3_camera_limits_test.cpp', 'war3/core/war3_memory.cpp'],
+  include_directories : [ dxvk_include_path ], install : false,
+)
+test('war3_camera_limits', war3_camera_limits_test, timeout : 30)
+
+if host_machine.cpu_family() == 'x86'
+  geoset_rings_test = executable('war3_geoset_rings_test', 'war3/game/tests/war3_geoset_rings_test.cpp',
+    include_directories : [dxvk_include_path], install : false)
+  test('war3_geoset_rings', geoset_rings_test, timeout : 30)
+  far_doodads_test = executable('war3_far_doodads_test',
+    ['war3/game/tests/war3_far_doodads_test.cpp', 'war3/game/war3_geoset_rings.cpp'],
+    include_directories : [dxvk_include_path,minhook_inc_path], link_with : [minhook_lib], install : false)
+  test('war3_far_doodads', far_doodads_test, timeout : 30)
+endif
+
+war3_live_link_test = executable(
+  'war3_live_link_test',
+  ['war3/tools/tests/war3_live_link_test.cpp', 'war3/tools/war3_live_link.cpp',
+   'war3/tools/war3_live_transport.cpp'],
+  include_directories : [ dxvk_include_path ],
+  install : false,
+)
+test('war3_live_capture_destination', war3_live_link_test, args : ['--destinations'])
+test('war3_live_link_off', war3_live_link_test, args : ['--off'])
+
 war3_japi_v1_protocol_test = executable(
   'war3_japi_v1_protocol_test',
   [
@@ -1236,6 +1269,7 @@ war3_shadow_producer_completeness_policy_test = executable(
   [
     'war3/render/tests/war3_shadow_producer_completeness_policy_test.cpp',
   ],
+  dependencies        : [ dxvk_dep ],
   include_directories : [ dxvk_include_path ],
   install             : false,
 )

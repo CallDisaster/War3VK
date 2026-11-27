@@ -1,11 +1,13 @@
 // war3_proxy_mode.cpp - see war3_proxy_mode.h
 
 #include "war3_proxy_mode.h"
+#include "war3_proxy_casters.h"
 
 #include "war3_proxy_auto.h"
 #include "war3_proxy_overlay.h"
 #include "war3_proxy_services.h"
 #include "../core/war3_d3d9_observer.h"
+#include "../game/war3_geoset_rings.h"
 #include "../core/war3_internal_test_config.h"
 #include "../model/war3_model_hook.h"
 #include "../../d3d9_war3_hook.h"
@@ -103,11 +105,44 @@ template <class Buffer> void DefineWholeBuffer(Buffer* buffer, UINT length, DWOR
     Logger::info(str::format("WarVK proxy mode: dynamic buffer of ", length, " bytes defined for the new device"));
 }
 
+template <class Fn> void ReplaceDeviceSlot(void** table, size_t slot, Fn detour, Fn& original);
+using LockVertexFn = HRESULT (STDMETHODCALLTYPE*)(IDirect3DVertexBuffer9*, UINT, UINT, void**, DWORD);
+using IndexedFn = HRESULT (STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+LockVertexFn originalVertexLock = nullptr;
+IndexedFn originalIndexed = nullptr;
+struct UploadAttempt { IDirect3DVertexBuffer9* buffer; UINT bytes; };
+thread_local UploadAttempt refused{};
+
+HRESULT STDMETHODCALLTYPE ObserveVertexLock(IDirect3DVertexBuffer9* buffer, UINT offset, UINT bytes, void** out, DWORD flags) {
+  refused = {};
+  HRESULT hr = originalVertexLock(buffer, offset, bytes, out, flags);
+  if (hr == D3DERR_INVALIDCALL && !offset && (flags & D3DLOCK_DISCARD)) {
+    D3DVERTEXBUFFER_DESC desc{};
+    if (SUCCEEDED(buffer->GetDesc(&desc)) && (desc.Usage & D3DUSAGE_DYNAMIC) && bytes > desc.Size)
+      refused = {buffer,bytes};
+  }
+  return hr;
+}
+
+HRESULT STDMETHODCALLTYPE ObserveIndexed(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base,
+                                         UINT min, UINT vertices, UINT first, UINT primitives) {
+  if (!refused.buffer)
+    return originalIndexed(device,type,base,min,vertices,first,primitives);
+  BeginOversizeVertexDraw(refused.buffer,refused.bytes);
+  refused = {};
+  HRESULT hr = originalIndexed(device,type,base,min,vertices,first,primitives);
+  EndOversizeVertexDraw(hr);
+  return hr;
+}
+
 HRESULT STDMETHODCALLTYPE CreateVertexBufferDefined(IDirect3DDevice9* device, UINT length, DWORD usage, DWORD fvf,
                                                     D3DPOOL pool, IDirect3DVertexBuffer9** out, HANDLE* shared) {
+  refused = {}; // a recycled address cannot inherit a failed upload
   const HRESULT hr = g_createVertexBuffer(device, length, usage, fvf, pool, out, shared);
-  if (SUCCEEDED(hr) && out != nullptr && *out != nullptr)
+  if (SUCCEEDED(hr) && out != nullptr && *out != nullptr) {
+    ReplaceDeviceSlot(*reinterpret_cast<void***>(*out), 11u, &ObserveVertexLock, originalVertexLock);
     DefineWholeBuffer(*out, length, usage);
+  }
   return hr;
 }
 
@@ -224,6 +259,7 @@ void __stdcall OnReset(void*, IDirect3DDevice9* device) {
 }
 
 void __stdcall OnReleased(void*, IDirect3DDevice9* device) {
+  game::ReleaseGeosetRings();
   if (g_device != device)
     return;
   g_deviceEnded.store(true, std::memory_order_release);
@@ -240,6 +276,8 @@ void ConnectCreatedDevice(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS&
   void** const table = *reinterpret_cast<void***>(device);
   ReplaceDeviceSlot(table, kCreateVertexBufferSlot, &CreateVertexBufferDefined, g_createVertexBuffer);
   ReplaceDeviceSlot(table, kCreateIndexBufferSlot, &CreateIndexBufferDefined, g_createIndexBuffer);
+  refused = {};
+  ReplaceDeviceSlot(table, 82u, &ObserveIndexed, originalIndexed);
   WarVKD3D9Observer observer = {};
   observer.size = sizeof(observer);
   observer.draw = &OnDraw;
@@ -257,6 +295,8 @@ void ConnectCreatedDevice(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS&
     observed = front->setObserver(device, &observer);
     overlay = false;
   }
+  if (observed == 0)
+    game::AcquireGeosetRings();
   g_device = device;
   g_width.store(parameters.BackBufferWidth, std::memory_order_relaxed);
   g_height.store(parameters.BackBufferHeight, std::memory_order_relaxed);

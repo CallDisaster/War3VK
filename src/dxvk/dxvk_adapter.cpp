@@ -163,7 +163,20 @@ namespace dxvk {
   }
 
 
+#ifdef _WIN64
+  DxvkAdapterQueueIndices DxvkAdapter::findQueueFamilies() const {
+    auto queues = m_capabilities.getQueueMapping();
+    return { queues.graphics.family, queues.transfer.family, queues.sparse.family };
+  }
+#endif
+
   Rc<DxvkDevice> DxvkAdapter::createDevice() {
+#ifdef _WIN64
+    return createDevice(nullptr, nullptr);
+  }
+
+  Rc<DxvkDevice> DxvkAdapter::createDevice(CreateDeviceProc proc, void* user) {
+#endif
     auto vk = m_instance->vki();
 
     Logger::info("Creating device:");
@@ -245,7 +258,11 @@ namespace dxvk {
     // tracker only for the feature that is actually being enabled.
     GetDxvkDeviceAddressBindingTracker().setDeviceFeatureEnabled(
       m_capabilities.getFeatures().extDeviceAddressBindingReport.reportAddressBinding == VK_TRUE);
-    VkResult vr = vk->vkCreateDevice(m_handle, &deviceInfo, nullptr, &device);
+    VkResult vr =
+#ifdef _WIN64
+      proc ? proc(user, deviceInfo, &device) :
+#endif
+      vk->vkCreateDevice(m_handle, &deviceInfo, nullptr, &device);
 
     if (vr) {
       GetDxvkDeviceAddressBindingTracker().setDeviceFeatureEnabled(false);

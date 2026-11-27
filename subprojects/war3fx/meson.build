@@ -80,3 +80,17 @@ set_variable('war3fx_executor_shaders', war3fx_executor_shaders)
 # The host compiles these with the fixed-function stages it uses for the game's draws.
 war3fx_water_in_place = files('shaders/war3_water_in_place_vert.vert.in',
                               'shaders/war3_water_in_place.frag.in')
+# Map-authored surface materials on the game's draws (surface_materials.cpp).
+war3fx_surface_material = files('shaders/war3_surface_material_vert.vert.in',
+                                'shaders/war3_surface_material.frag.in')
+
+war3fx_nextgen_shaders = files(
+  'shaders/war3_sky_transmittance.comp', 'shaders/war3_sky_multiscatter.comp',
+  'shaders/war3_sky_view.comp', 'shaders/war3_sky_composite.frag', 'shaders/warvk_game_sky.frag',
+  'shaders/warvk_game_sky_bank.comp',
+  'shaders/war3_cloud_noise_gen.comp', 'shaders/war3_volumetric_clouds.comp',
+  'shaders/war3_volumetric_clouds_temporal.comp', 'shaders/war3_volumetric_clouds_composite.frag',
+  'shaders/war3_cinematic_grade.frag',
+  'shaders/war3_gltf_pbr.vert', 'shaders/war3_gltf_pbr.frag',
+  'shaders/war3_gltf_shadow.vert', 'shaders/war3_gltf_shadow.frag',
+)

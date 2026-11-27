@@ -1,0 +1,584 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+
+// Real Mountaintop Sunrise Dual-Layer Volumetric Clouds & Crepuscular God-Rays (v9 — Gurre-Lieder Master)
+// Directly calibrated against real alpine sunrise photography (Photo 1 crimson god-rays + Photo 2 golden cloud sea):
+//   1. Lower Sea of Clouds: silky, flowing, laminar stratus mist waves — moody dark sepia-umber foreground
+//      troughs warming layer-by-layer into burnished antique gold & fiery ember-red toward the horizon.
+//   2. Upper Burning-Sky Canopy (火烧云): dense, heavy, broken 3D raymarched altocumulus canopy covering ~70%
+//      of the upper sky — dark dramatic charcoal-umber/crimson bellies vs explosive fiery scarlet/gold backlit
+//      undersides & shredded edges vs glowing creamy pale-gold open sky breaks!
+//   3. Volumetric Crepuscular God-Rays (丁达尔体积光柱): ROW-VECTOR sun projection + real depth-occluded &
+//      horizon cloud-slit radial volumetric light shafts fanning visibly downward across the misty cloud sea!
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 2) uniform texture2D sceneDepth;
+layout(binding = 3) uniform texture2D skyView;
+layout(binding = 4) uniform texture2D transmittance;
+layout(binding = 5) uniform texture3D baseNoise;
+layout(binding = 6) uniform texture3D detailNoise;
+layout(binding = 7) uniform texture2D weatherMap;
+layout(binding = 8, rgba16f) writeonly uniform image2D cloudLight;
+layout(binding = 9, r32f) writeonly uniform image2D sampleDistance;
+#include "war3_cinematic_sampler.glsl"
+
+const mat2 rot29 = mat2(0.8746197, -0.4848096, 0.4848096, 0.8746197);
+const mat2 rot53 = mat2(0.6018150, -0.7986355, 0.7986355, 0.6018150);
+
+float remap(float v, float lo0, float hi0, float lo1, float hi1) {
+    return lo1 + clamp((v - lo0) / max(hi0 - lo0, 1e-5), 0.0, 1.0) * (hi1 - lo1);
+}
+
+// ============================================================================
+// LAYER 1: SILKY LAMINAR MOUNTAINTOP SEA OF CLOUDS (STRATUS MIST WAVES)
+// ============================================================================
+float lowerCloudHeight(vec3 world, vec3 eye) {
+    vec2 rel = world.xy - eye.xy;
+    float drop = dot(rel, rel) / 2.0e9;
+    return (world.z + drop - cinema.cloudLayer.x) / max(cinema.cloudLayer.y - cinema.cloudLayer.x, 1.0);
+}
+
+float sampleLowerMistSea(vec3 world, vec3 eye, bool withDetail, out float outH, out float outCrest) {
+    float h = lowerCloudHeight(world, eye);
+    outH = h;
+    outCrest = 0.0;
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+
+    float scale = cinema.cloudWind.z;
+    vec2 windShift = cinema.cloudWind.xy * cinema.eyeTime.w;
+    vec2 horiz = (world.xy - windShift) * scale;
+
+    // Laminar horizontal wind-aligned ocean swells (stretched gracefully perpendicular to east sunrise!)
+    vec2 wUvA = horiz * vec2(0.068, 0.036);
+    vec4 wA = textureLod(sampler2D(weatherMap, linearSampler), fract(wUvA), 0.0);
+    vec2 flowWarp = vec2(wA.a - 0.5, wA.r - 0.5) * 0.14;
+    vec2 wUvB = (rot29 * horiz) * vec2(0.115, 0.064) + flowWarp;
+    vec4 wB = textureLod(sampler2D(weatherMap, linearSampler), fract(wUvB), 0.0);
+
+    float mistRiver = mix(wA.r, wB.r, 0.44);
+    float crestWave = mix(wA.g, wB.g, 0.48);
+    outCrest = crestWave;
+
+    float coverage = clamp(cinema.cloudLayer.z * (0.44 + 0.84 * mistRiver), 0.0, 1.15);
+    float distValley = distance(world.xy, cinema.valley.xy);
+    if (cinema.valley.z > 0.0) {
+        coverage *= 1.0 - smoothstep(0.65 * cinema.valley.z, cinema.valley.z, distValley);
+    }
+    if (cinema.valley.w > 0.0) {
+        coverage *= smoothstep(0.25 * cinema.valley.w, cinema.valley.w, distValley);
+    }
+    if (coverage < 0.04) return 0.0;
+
+    vec2 windDir = length(cinema.cloudWind.xy) > 1e-4 ? normalize(cinema.cloudWind.xy) : vec2(1.0, 0.25);
+    vec3 shapePos = vec3(
+        horiz * vec2(0.32, 0.19) + windDir * (h * 0.24) + flowWarp * 0.45,
+        h * 0.78 + 0.06
+    );
+    vec4 b = textureLod(sampler3D(baseNoise, linearSampler), fract(shapePos), 0.0);
+    float fluidBody = mix(b.r, b.g, 0.48);
+
+    float topFrac = mix(0.26, 0.96, smoothstep(0.10, 0.90, 0.56 * crestWave + 0.44 * fluidBody));
+    float heightGrad = smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(topFrac * 0.44, topFrac, h));
+    float baseVeil = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.18, 0.48, h)) * 0.46 * (0.45 + 0.55 * mistRiver);
+
+    float density = remap(fluidBody * heightGrad + baseVeil, 1.0 - coverage * 0.88, 1.0, 0.0, 1.0);
+    if (density <= 0.001) return 0.0;
+
+    if (withDetail) {
+        vec3 detUv1 = vec3(
+            (rot29 * horiz) * vec2(0.95, 0.55) - windDir * (h * 0.38),
+            h * 2.10 + b.a * 0.35
+        );
+        vec4 d1 = textureLod(sampler3D(detailNoise, linearSampler), fract(detUv1), 0.0);
+
+        vec3 detUv2 = vec3(
+            (rot53 * horiz) * vec2(1.85, 1.05) + vec2(d1.a - 0.5, d1.r - 0.5) * 0.18 + windDir * (h * 0.52),
+            h * 3.60 + d1.b * 0.30
+        );
+        vec4 d2 = textureLod(sampler3D(detailNoise, linearSampler), fract(detUv2), 0.0);
+
+        float silkWisps = mix(d1.b, d2.r, 0.46);
+        float erodeAmp = mix(0.18, 0.52, smoothstep(0.08, 0.88, h)) * (1.0 - 0.40 * density);
+        density = remap(density, (1.0 - silkWisps) * erodeAmp, 1.0, 0.0, 1.0);
+        density *= mix(0.76, 1.24, mix(d1.r, d2.b, 0.5));
+    }
+
+    return pow(clamp(density, 0.0, 1.0), 1.12) * cinema.cloudLayer.w;
+}
+
+vec3 computeLowerMistLighting(vec3 p, vec3 d, float h, float crest, float localRho, vec3 eye,
+                              vec3 skyZenith, vec3 skyHorizon, vec3 sunColor) {
+    float thickness = max(cinema.cloudLayer.y - cinema.cloudLayer.x, 1.0);
+    int lightSteps = max(4, int(cinema.cloudQuality.y));
+    float tauSun = 0.0;
+    float traveled = 0.0;
+    float firstRho = localRho;
+
+    for (int i = 0; i < lightSteps; i++) {
+        float fi = float(i) / max(1.0, float(lightSteps - 1));
+        float stepDist = thickness * mix(0.045, 0.72, fi * fi);
+        float sh = 0.0, sc = 0.0;
+        float lrho = sampleLowerMistSea(p + cinema.sun.xyz * (traveled + 0.5 * stepDist), eye, i < 2, sh, sc);
+        if (i == 0) firstRho = lrho;
+        tauSun += lrho * stepDist * 0.0128;
+        traveled += stepDist;
+    }
+    {
+        float fh = 0.0, fc = 0.0;
+        float farRho = sampleLowerMistSea(p + cinema.sun.xyz * (traveled + thickness * 1.80), eye, false, fh, fc);
+        tauSun += farRho * thickness * 0.0090;
+    }
+
+    // Upward cavity occlusion so troughs between mist waves sink into rich smoky dark umber!
+    float aoH = 0.0, aoC = 0.0;
+    float aoRho = sampleLowerMistSea(p + vec3(0.0, 0.0, thickness * 0.16), eye, false, aoH, aoC);
+    float cavityAo = mix(0.22, 1.0, exp(-aoRho * thickness * 0.0095));
+
+    float cosTheta = dot(cinema.sun.xyz, d);
+    float lowSun = 1.0 - smoothstep(-0.02, 0.24, max(0.0, cinema.sun.z));
+    float sunUp = smoothstep(-0.07, 0.02, cinema.sun.z);
+
+    // Crisp grazing catchlight on the sunlit windward crests of each rolling silk wave!
+    float waveCatch = clamp(1.0 + 0.68 * (localRho - firstRho) / max(cinema.cloudLayer.w, 0.25), 0.65, 1.55);
+
+    // Real-photography mountaintop sunrise cloud sea palette (steered cleanly by cinema.cloudTint.rgb!):
+    //   Photo 2 Golden Sea (cloudTint ~ [1.0, 0.54, 0.10]): antique molten gold crests -> burnished amber-copper -> deep warm dark-umber troughs!
+    //   Photo 1 Crimson Dawn (cloudTint ~ [1.0, 0.16, 0.025]): fiery tangerine crests -> vivid ember-scarlet -> deep smoky russet troughs!
+    vec3 tintC = cinema.cloudTint.rgb;
+    float tintStr = clamp(cinema.cloudTint.w, 0.0, 1.0);
+    vec3 goldLip    = mix(vec3(1.0, 0.96, 0.88), mix(vec3(1.0, 0.82, 0.34), clamp(tintC * vec3(1.12, 1.55, 1.15), 0.0, 1.25), 0.42), lowSun);
+    vec3 warmAmber  = mix(vec3(1.0, 0.60, 0.22), clamp(tintC * vec3(1.06, 1.15, 0.65), 0.0, 1.15), tintStr);
+    vec3 emberMid   = mix(vec3(0.86, 0.34, 0.09), clamp(tintC * vec3(1.00, 0.86, 0.46), 0.0, 1.05), tintStr);
+    vec3 burntUmber = mix(vec3(0.34, 0.19, 0.07), clamp(tintC * vec3(0.46, 0.42, 0.22), 0.0, 0.65), tintStr);
+
+    const float octA[4] = float[4](1.00, 0.48, 0.25, 0.15);
+    const float octB[4] = float[4](1.00, 0.54, 0.30, 0.12);
+    const float octC[4] = float[4](1.00, 0.54, 0.28, 0.12);
+
+    vec3 directAccum = vec3(0.0);
+    for (int oct = 0; oct < 4; oct++) {
+        float gFwd = clamp(cinema.cloudPhase.x * octC[oct], 0.06, 0.90);
+        float gBck = clamp(cinema.cloudPhase.y * octC[oct], -0.60, -0.02);
+        float phase = 0.82 * hgPhase(cosTheta, gFwd) + 0.18 * hgPhase(cosTheta, gBck);
+        phase = mix(phase, 0.0795775, float(oct) * 0.22);
+
+        float atten = exp(-tauSun * octA[oct]);
+        float heightGate = (oct >= 2) ? mix(0.20, 1.0, smoothstep(0.18, 0.84, h)) : 1.0;
+        vec3 octTint = (oct == 0) ? goldLip : (oct == 1 ? warmAmber : (oct == 2 ? emberMid : burntUmber));
+        octTint = mix(vec3(1.0), octTint, clamp(lowSun * 0.96 + 0.10 * cinema.cloudTint.w, 0.0, 1.0));
+
+        directAccum += octTint * (octB[oct] * heightGate * phase * atten);
+    }
+
+    float powder = 1.0 - exp(-localRho * 1.5 - tauSun * 1.15);
+    float sheen = cinema.cloudPhase.z * pow(max(0.0, cosTheta), 6.5) * exp(-tauSun * 0.95) * (0.28 + 0.72 * h) * (0.60 + 0.40 * crest);
+
+    float sunlitStrata = exp(-tauSun * 0.36) * smoothstep(0.22, 0.88, h);
+    float midBand = clamp(1.0 - exp(-tauSun * 0.95), 0.0, 1.0);
+    vec3 layerBounce = sunColor * emberMid * (0.10 * cinema.cloudTint.w * lowSun) * sunlitStrata * midBand;
+
+    // Gentle silver-indigo moonlit glow across sleeping night valley mist during Act I!
+    float nightAmt = 1.0 - smoothstep(-0.12, 0.01, cinema.sun.z);
+    float moonPhase = 0.25 + 0.75 * pow(max(0.0, dot(cinema.moon.xyz, d)), 3.0);
+    vec3 moonLight = vec3(0.06, 0.09, 0.18) * (cinema.night.y * cinema.night.w * moonPhase * nightAmt * (0.35 + 0.65 * h));
+
+    vec3 directLight = sunUp * (
+        sunColor * (directAccum * mix(0.52, 1.0, powder) * waveCatch * 1.90 + goldLip * sheen * 0.26)
+        + layerBounce
+    ) + moonLight;
+
+    // Deep moody smoky foreground troughs (matching Photo 1 dark russet-amber & Photo 2 dark gold-umber!)
+    // Gradually brightens toward the distant glowing horizon slit so depth & mood feel truly photographic!
+    float distFromCam = length(p.xy - eye.xy);
+    float horizonWarmLift = smoothstep(2200.0, 18000.0, distFromCam);
+    float heightVis = mix(0.18, 1.0, smoothstep(0.06, 0.88, h));
+    float dawnWarm = lowSun * sunUp;
+    vec3 deepTrough = cinema.cloudShadow.rgb * mix(vec3(1.0), vec3(1.05, 0.84, 0.62), dawnWarm);
+    vec3 warmMidFill = mix(deepTrough, skyHorizon * mix(vec3(0.45, 0.55, 0.75), vec3(0.45, 0.34, 0.20), dawnWarm), 0.42 + 0.45 * horizonWarmLift);
+    vec3 ambientColor = mix(deepTrough, warmMidFill, smoothstep(0.18, 0.90, h));
+    vec3 ambientLight = ambientColor * (heightVis * cavityAo * max(0.16, cinema.cloudShadow.w));
+
+    return directLight * mix(0.32, 1.0, horizonWarmLift) + ambientLight;
+}
+
+// ============================================================================
+// LAYER 2: HEAVY DRAMATIC 3D "BURNING SKY / 火烧云" ALTOCUMULUS CANOPY
+// ============================================================================
+float upperCloudHeight(vec3 world, vec3 eye) {
+    vec2 rel = world.xy - eye.xy;
+    // Authentic planetary horizon bow so overhead cloud banks sweep smoothly down to fiery horizon ribbons!
+    float drop = dot(rel, rel) / 7.8e8;
+    float baseZ = cinema.cirrus.x;
+    float topZ = baseZ + 1250.0;
+    return (world.z + drop - baseZ) / max(topZ - baseZ, 1.0);
+}
+
+float sampleUpperBurningCloud(vec3 world, vec3 eye, bool withDetail, out float outH, out float outEdge) {
+    float h = upperCloudHeight(world, eye);
+    outH = h;
+    outEdge = 0.0;
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+
+    float scale = cinema.cloudWind.z * 0.62;
+    vec2 windShift = cinema.cloudWind.xy * cinema.eyeTime.w * 0.65;
+    vec2 horiz = (world.xy - windShift) * scale;
+
+    // Full-sky rich multi-scale broken altocumulus canopy (ZERO empty half-sky holes!):
+    //   Three rotated overlapping scales ensure rich dramatic clouds span left-to-right across the entire
+    //   upper frame with organic glowing golden-cream sky breaks woven throughout (Photo 1 & Photo 2!).
+    vec2 wUvA = horiz * vec2(0.118, 0.072) + vec2(0.31, 0.19);
+    vec4 wA = textureLod(sampler2D(weatherMap, linearSampler), fract(wUvA), 0.0);
+    vec2 wUvB = (rot29 * horiz) * vec2(0.225, 0.135) + vec2(wA.a - 0.5, wA.b - 0.5) * 0.16 + vec2(0.17, 0.63);
+    vec4 wB = textureLod(sampler2D(weatherMap, linearSampler), fract(wUvB), 0.0);
+    vec2 wUvC = (rot53 * horiz) * vec2(0.340, 0.210) + vec2(0.54, 0.28);
+    vec4 wC = textureLod(sampler2D(weatherMap, linearSampler), fract(wUvC), 0.0);
+
+    float sheet = wA.b * 0.44 + wB.b * 0.34 + wC.b * 0.22;
+    float cov = clamp(cinema.cirrus.y, 0.0, 1.0);
+    float threshLo = mix(0.68, 0.20, cov);
+    float threshHi = min(0.92, threshLo + 0.30);
+    float bankMask = smoothstep(threshLo, threshHi, sheet);
+    if (bankMask <= 0.005) return 0.0;
+
+    vec3 shapePos = vec3(horiz * vec2(0.34, 0.22) + vec2(wA.a - 0.5, wB.a - 0.5) * 0.22, h * 0.90 + 0.05);
+    vec4 b = textureLod(sampler3D(baseNoise, linearSampler), fract(shapePos), 0.0);
+
+    float heightProf = smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.46, 0.96, h));
+    float baseField = mix(b.r, b.b, 0.40);
+    float body = remap(baseField * (0.42 + 0.58 * bankMask) * heightProf, 0.12 * (1.0 - 0.55 * bankMask), 0.58, 0.0, 1.0) * bankMask;
+    if (body <= 0.001) return 0.0;
+
+    if (withDetail) {
+        vec3 detUv1 = vec3((rot29 * horiz) * vec2(1.08, 0.72), h * 2.15 + b.a * 0.30);
+        vec4 d1 = textureLod(sampler3D(detailNoise, linearSampler), fract(detUv1), 0.0);
+        vec3 detUv2 = vec3((rot53 * horiz) * vec2(2.35, 1.50) + vec2(d1.a - 0.5, d1.g - 0.5) * 0.18, h * 3.85);
+        vec4 d2 = textureLod(sampler3D(detailNoise, linearSampler), fract(detUv2), 0.0);
+
+        float shred = mix(d1.r, d2.g, 0.45);
+        float erode = mix(0.50, 0.16, clamp(body, 0.0, 1.0));
+        body = remap(body, (1.0 - shred) * erode, 1.0, 0.0, 1.0);
+        body *= mix(0.72, 1.35, d2.r);
+    }
+
+    outEdge = clamp(1.0 - smoothstep(0.14, 0.68, body), 0.0, 1.0);
+    return pow(clamp(body, 0.0, 1.0), 0.96) * max(0.55, cinema.cirrus.z * 2.4);
+}
+
+void marchUpperBurningClouds(vec3 eye, vec3 d, float tMax, float jitter,
+                             vec3 skyZenith, vec3 skyHorizon, vec3 sunColor,
+                             inout vec3 scatter, inout float tr, inout float moment) {
+    if (d.z <= 0.004 || cinema.cirrus.y <= 0.01 || cinema.cirrus.z <= 0.01) return;
+
+    float baseZ = cinema.cirrus.x;
+    float topZ = baseZ + 1250.0;
+    if (eye.z >= topZ) return;
+
+    // Exact curved-slab quadratic intersection from overhead all the way down to the horizon slit!
+    float a = max(1e-12, (1.0 - d.z * d.z) / 7.8e8);
+    float dBase = max(0.0, baseZ - eye.z);
+    float dTop  = max(1.0, topZ  - eye.z);
+    float first = (dBase > 0.0) ? ((-d.z + sqrt(d.z * d.z + 4.0 * a * dBase)) / (2.0 * a)) : 0.0;
+    float last  = min(tMax, min(62000.0, (-d.z + sqrt(d.z * d.z + 4.0 * a * dTop)) / (2.0 * a)));
+    if (last <= first + 10.0) return;
+
+    float cosTheta = dot(cinema.sun.xyz, d);
+    float lowSun = 1.0 - smoothstep(-0.02, 0.24, max(0.0, cinema.sun.z));
+    float sunUp = smoothstep(-0.08, 0.02, cinema.sun.z);
+
+    // Organic feathered horizon transition (ZERO ruler-straight horizontal cutoff line!)
+    float azNoise = textureLod(sampler2D(weatherMap, linearSampler), vec2(fract(atan(d.y, d.x) * 0.9 + 0.3), 0.42), 0.0).b;
+    float sunAngle = acos(clamp(cosTheta, -1.0, 1.0));
+    float horizonClear = smoothstep(0.008 + 0.018 * azNoise, 0.082 + 0.045 * azNoise, d.z)
+                       * mix(0.20, 1.0, smoothstep(0.015, 0.095, sunAngle));
+    // Gentle open glowing golden sky break right above the sun so dark burning clouds frame it heroically!
+    float sunWindow = 1.0 - 0.62 * exp(-pow((d.z - 0.085) / 0.065, 2.0)) * pow(max(0.0, cosTheta), 3.2);
+    float canopyEnv = horizonClear * sunWindow;
+
+    // High-contrast photographic "Burning Sky / 火烧云" palette faithfully obeying Photo 2 Golden vs Photo 1 Crimson!
+    vec3 tintU = cinema.cloudTint.rgb;
+    float tintUStr = clamp(cinema.cloudTint.w, 0.0, 1.0);
+    float isGoldMode = smoothstep(0.24, 0.48, tintU.g);
+    vec3 rimGold    = mix(vec3(1.0, 0.94, 0.78), mix(vec3(1.0, 0.68, 0.18), vec3(1.0, 0.84, 0.30), isGoldMode), lowSun);
+    vec3 fieryBelly = mix(vec3(1.0, 0.48, 0.14), clamp(tintU * mix(vec3(1.18, 0.85, 0.24), vec3(1.08, 1.24, 0.48), isGoldMode), 0.0, 1.25), tintUStr);
+    vec3 deepEmber  = mix(vec3(0.68, 0.18, 0.05), clamp(tintU * mix(vec3(0.80, 0.32, 0.10), vec3(0.68, 0.56, 0.18), isGoldMode), 0.0, 0.95), tintUStr);
+    vec3 darkCore   = mix(vec3(0.024, 0.022, 0.020),
+                          mix(vec3(0.036, 0.016, 0.010), vec3(0.032, 0.026, 0.013), isGoldMode)
+                            + cinema.cloudShadow.rgb * 0.35,
+                          lowSun);
+
+    // Normalized solar radiance so fire-cloud underside glow stays rich & vivid even at 1.0 deg elevation!
+    vec3 modeSolar = mix(vec3(0.95, 0.36, 0.08), vec3(1.00, 0.62, 0.16), isGoldMode);
+    vec3 fireSolar = mix(sunColor, max(sunColor, modeSolar * (cinema.sunTint.w * 0.14)), lowSun * 0.65);
+
+    // 64 smooth steps eliminate ALL horizontal jitter stippling inside distant burning-sky ribbons!
+    const int steps = 64;
+    float span = last - first;
+    for (int i = 0; i < steps && tr > 0.015; i++) {
+        float u0 = float(i) / float(steps);
+        float u1 = float(i + 1) / float(steps);
+        float t0 = first + span * mix(u0, u0 * u0, 0.35);
+        float t1 = min(first + span * mix(u1, u1 * u1, 0.35), tMax);
+        float ds = max(1.0, t1 - t0);
+        // Tight centered sub-step phase removes single-frame stipple noise completely!
+        float t = t0 + (0.35 + 0.30 * jitter) * ds;
+
+        vec3 pos = eye + d * t;
+        float h = 0.0, edge = 0.0;
+        float rho = sampleUpperBurningCloud(pos, eye, t < 44000.0, h, edge) * canopyEnv;
+        rho *= 1.0 - smoothstep(32000.0, 56000.0, t);
+
+        if (rho > 0.0005) {
+            // 5-step sun-from-below light march: distinguishes blazing sunlit undersides & edges from
+            // thick shadowed dark charcoal-umber / deep crimson cloud bellies!
+            float tauSun = 0.0;
+            float lt = 0.0;
+            vec3 toLowSun = normalize(vec3(cinema.sun.xy, min(cinema.sun.z, -0.025)));
+            for (int l = 0; l < 5; l++) {
+                float fl = float(l) / 4.0;
+                float lds = mix(160.0, 1350.0, fl * fl);
+                float lh = 0.0, le = 0.0;
+                float lrho = sampleUpperBurningCloud(pos + toLowSun * (lt + 0.5 * lds), eye, l < 2, lh, le);
+                tauSun += lrho * lds * 0.0068;
+                lt += lds;
+            }
+
+            // Thick interior cloud cores stay genuinely dark & brooding; shredded thin rims & low bellies catch FIRE!
+            float underside = 1.0 - smoothstep(0.08, 0.62, h);
+            float rimLight  = exp(-tauSun * 1.35) * (0.35 + 0.65 * edge) * (0.45 + 0.55 * underside);
+            float bellyFire = exp(-tauSun * 0.55) * underside * (0.30 + 0.70 * edge);
+            float deepGlow  = exp(-tauSun * 0.24) * exp(-rho * 0.85);
+            float fwdBoost  = 0.35 + 1.35 * pow(max(0.0, cosTheta), 3.0) + 1.80 * pow(max(0.0, cosTheta), 9.0);
+
+            vec3 fireLit = fireSolar * (
+                rimGold    * (rimLight  * fwdBoost * 0.68)
+              + fieryBelly * (bellyFire * (0.45 + 0.75 * pow(max(0.0, cosTheta), 1.8)) * 0.72)
+              + deepEmber  * (deepGlow  * 0.34)
+            ) * sunUp;
+
+            // Dark heavy cloud belly core (gives unmistakable dramatic silhouette contrast against bright sky breaks!)
+            vec3 coreBody = darkCore + skyHorizon * (0.028 * (0.3 + 0.7 * edge));
+            vec3 lit = coreBody + fireLit;
+
+            // Gentle distant ribbon integration near horizon
+            float aerial = 1.0 - exp(-t * 0.000014 * max(0.25, cinema.aerial.x));
+            lit = mix(lit, skyHorizon * 0.85, clamp(aerial * 0.45, 0.0, 0.48));
+
+            // High optical density so thick cloud decks truly occlude the bright creamy-gold sky behind them!
+            float sigma = rho * 0.0155;
+            float stepTr = exp(-sigma * ds);
+            float weight = tr * (1.0 - stepTr);
+            scatter += weight * lit;
+            moment += weight * t;
+            tr *= stepTr;
+        }
+    }
+}
+
+// ============================================================================
+// LAYER 3: REAL VISIBLE VOLUMETRIC CREPUSCULAR GOD-RAYS (丁达尔体积光柱 — PHOTO 1!)
+// ============================================================================
+vec3 computeCrepuscularGodRays(vec2 uv, vec3 eye, vec3 d, float jitter) {
+    float sunUp = smoothstep(-0.03, 0.018, cinema.sun.z);
+    if (sunUp <= 0.001 || cinema.cloudPhase.z <= 0.01) return vec3(0.0);
+
+    float cosTheta = dot(d, cinema.sun.xyz);
+    if (cosTheta <= 0.25) return vec3(0.0);
+
+    // ROW-VECTOR projection matching war3_cinematic_frame.glsl (`vec4 * mat4`!)
+    vec4 sunClip = vec4(eye + cinema.sun.xyz * 22000.0, 1.0) * cinema.viewProj;
+    if (sunClip.w <= 1e-4) return vec3(0.0);
+    vec2 sunNdc = sunClip.xy / sunClip.w;
+    vec2 sunUv = vec2(sunNdc.x * 0.5 + 0.5, 0.5 - sunNdc.y * 0.5);
+
+    // Local polar coordinates around the sun direction
+    vec3 sunUpAxis = normalize(vec3(0.0, 0.0, 1.0) - cinema.sun.xyz * cinema.sun.z);
+    vec3 sunRightAxis = normalize(cross(cinema.sun.xyz, sunUpAxis));
+    vec3 relDir = d - cinema.sun.xyz * cosTheta;
+    float rx = dot(relDir, sunRightAxis);
+    float ry = dot(relDir, sunUpAxis);
+    float radialAngle = atan(ry, rx); // -pi/2 = straight down over the cloud sea!
+    float angularDist = acos(clamp(cosTheta, -1.0, 1.0));
+
+    // Purely organic, non-periodic cloud-slit shafts (ZERO regular circus-tent sine spokes!):
+    // Combines 3 incommensurate weather-noise scales for natural varying beam widths & gentle feathering (Photo 1!)
+    float windPhase = cinema.eyeTime.w * 0.008;
+    float rayAz = radialAngle / (2.0 * skyPi) + 0.5;
+    float rib1 = textureLod(sampler2D(weatherMap, linearSampler), vec2(fract(rayAz * 2.3 + windPhase), 0.29), 0.0).b;
+    float rib2 = textureLod(sampler2D(weatherMap, linearSampler), vec2(fract(rayAz * 5.7 - windPhase * 0.6), 0.63), 0.0).g;
+    float rib3 = textureLod(sampler2D(weatherMap, linearSampler), vec2(fract(rayAz * 11.1 + windPhase * 0.4), 0.84), 0.0).r;
+    float cloudSlit = pow(smoothstep(0.32, 0.84, rib1 * 0.46 + rib2 * 0.34 + rib3 * 0.20), 2.1);
+
+    // 16-step radial screen-space march toward the sun checking REAL sceneDepth mountain/cliff occlusion!
+    vec2 depthSz = vec2(textureSize(sampler2D(sceneDepth, linearSampler), 0));
+    vec2 toSun = sunUv - uv;
+    float depthShaft = 0.0;
+    float weightSum = 0.0;
+    const int raySamples = 16;
+    for (int i = 0; i < raySamples; i++) {
+        float frac = (float(i) + jitter) / float(raySamples);
+        vec2 sampleUv = uv + toSun * (frac * 0.90);
+        float decay = pow(1.0 - frac, 1.35);
+        if (all(greaterThanEqual(sampleUv, vec2(0.0))) && all(lessThanEqual(sampleUv, vec2(1.0)))) {
+            ivec2 sp = clamp(ivec2(sampleUv * depthSz), ivec2(0), ivec2(depthSz) - 1);
+            float sz = texelFetch(sampler2D(sceneDepth, linearSampler), sp, 0).r;
+            float vis = skyDepth(sz) ? 1.0 : 0.14;
+            depthShaft += vis * decay;
+        } else {
+            depthShaft += 0.65 * decay;
+        }
+        weightSum += decay;
+    }
+    depthShaft /= max(weightSum, 1e-4);
+
+    // Natural short-to-mid fiery crimson-orange crepuscular fan below the sun (dissolves gracefully into
+    // misty valley troughs halfway down — just like Photo 1, never rigid lasers hitting bottom border!)
+    float belowSun = smoothstep(0.02, -0.06, ry);
+    float fanWidth = mix(0.14, 0.28, belowSun);
+    float radialFade = exp(-angularDist / mix(0.065, 0.115, belowSun))
+                     * smoothstep(0.005, 0.020, angularDist)
+                     * (1.0 - smoothstep(fanWidth * 0.55, fanWidth, angularDist));
+    float downBoost = mix(0.20, 1.18, belowSun);
+
+    float lowSun = 1.0 - smoothstep(-0.02, 0.24, max(0.0, cinema.sun.z));
+    // Deep fiery vermilion-scarlet near the sun transitioning to warm glowing orange-red across the mist!
+    vec3 rayColor = mix(vec3(1.0, 0.82, 0.48),
+                        mix(vec3(1.0, 0.20, 0.03), cinema.cloudTint.rgb * vec3(1.12, 0.44, 0.10), 0.55),
+                        lowSun);
+
+    float intensity = radialFade * downBoost * depthShaft * cloudSlit * cinema.cloudPhase.z * 0.34 * sunUp;
+    return rayColor * intensity;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(cloudLight);
+    if (any(greaterThanEqual(p, sz))) return;
+
+    vec2 uv = (vec2(p) + 0.5) / vec2(sz);
+    vec2 depthSz = vec2(textureSize(sampler2D(sceneDepth, linearSampler), 0));
+    vec2 pixel = uv * depthSz;
+    float z = texelFetch(sampler2D(sceneDepth, linearSampler), clamp(ivec2(pixel), ivec2(0), ivec2(depthSz) - 1), 0).r;
+
+    vec3 eye = cinema.eyeTime.xyz;
+    vec3 d = viewRay(pixel);
+    bool isSky = skyDepth(z);
+    float tMax = isSky ? 68000.0 : distance(unproject(pixel, canonicalDepth(z)), eye);
+
+    vec3 skyAlongRay = textureLod(sampler2D(skyView, linearSampler), domeUv(d), 0.0).rgb;
+    vec3 skyHorizon  = textureLod(sampler2D(skyView, linearSampler), domeUv(normalize(vec3(d.xy, 0.024))), 0.0).rgb;
+    vec3 skyZenith   = textureLod(sampler2D(skyView, linearSampler), domeUv(vec3(0.0, 0.0, 1.0)), 0.0).rgb;
+
+    float cloudMidZ = 0.5 * (cinema.cloudLayer.x + cinema.cloudLayer.y);
+    float kmMid = max(0.05, cinema.altitude.x + (cloudMidZ - cinema.altitude.y) * cinema.altitude.z);
+    vec3 sunColor = textureLod(sampler2D(transmittance, linearSampler), opticalUv(kmMid, cinema.sun.z), 0.0).rgb
+                  * cinema.sunTint.rgb * cinema.sunTint.w;
+
+    float jitter = fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715))
+                 + cinema.cloudQuality.z * 0.7548777));
+
+    vec3 scatter = vec3(0.0);
+    float tr = 1.0;
+    float moment = 0.0;
+
+    // ------------------------------------------------------------------------
+    // PASS A: LOWER SILKY STRATUS CLOUD SEA (adaptive zero-noise raymarch!)
+    // ------------------------------------------------------------------------
+    float dz = abs(d.z) < 1e-5 ? (d.z < 0.0 ? -1e-5 : 1e-5) : d.z;
+    float first = 0.0;
+    float last = 0.0;
+    float zLo = cinema.cloudLayer.x - 240.0;
+    float zHi = cinema.cloudLayer.y + 40.0;
+    if (eye.z > zHi) {
+        if (d.z < 0.018) {
+            first = max(0.0, (zHi - eye.z) / min(d.z, -0.006));
+            last = min(tMax, (d.z < -0.012) ? max(first + 4500.0, (zLo - eye.z) / d.z) : tMax);
+        }
+    } else if (eye.z < zLo) {
+        if (d.z > 0.004) {
+            first = max(0.0, (zLo - eye.z) / d.z);
+            last = min(tMax, (zHi - eye.z) / d.z);
+        }
+    } else {
+        first = 0.0;
+        float exitT = (d.z > 0.0) ? (zHi - eye.z) / dz : (zLo - eye.z) / dz;
+        last = min(tMax, min(32000.0, max(4000.0, exitT)));
+    }
+    last = min(last, min(tMax, 38000.0));
+
+    if (last > first + 1.0) {
+        int baseSteps = max(32, int(cinema.cloudQuality.x));
+        float span = last - first;
+        float t = first;
+        bool fineMode = false;
+        int zeroRun = 0;
+        int maxIter = baseSteps * 2;
+        for (int iter = 0; iter < maxIter && t < last && tr > 0.01; iter++) {
+            float u = clamp((t - first) / max(span, 1.0), 0.0, 1.0);
+            float baseDs = (span / float(baseSteps)) * mix(0.45, 2.30, pow(u, 1.45));
+            float ds = fineMode ? max(10.0, baseDs * 0.36) : max(26.0, baseDs * 1.15);
+            float nextT = min(t + ds, tMax);
+            float actualDs = max(1.0, nextT - t);
+            float sampleT = t + jitter * actualDs;
+
+            vec3 pos = eye + d * sampleT;
+            float h = 0.0, crest = 0.0;
+            bool useDetail = fineMode && (sampleT < 24000.0);
+            float rho = sampleLowerMistSea(pos, eye, useDetail, h, crest);
+
+            if (!fineMode) {
+                if (rho > 0.0004) {
+                    fineMode = true;
+                    zeroRun = 0;
+                    t = max(first, t - actualDs * 0.65);
+                    continue;
+                }
+                t = nextT;
+                continue;
+            }
+
+            if (rho <= 0.0002) {
+                zeroRun++;
+                if (zeroRun >= 5) fineMode = false;
+                t = nextT;
+                continue;
+            }
+            zeroRun = 0;
+
+            if (!isSky && cinema.cloudWind.w > 0.0) {
+                rho *= smoothstep(0.0, cinema.cloudWind.w, max(0.0, tMax - sampleT));
+            }
+            rho *= 1.0 - smoothstep(26000.0, 38000.0, sampleT);
+
+            if (rho > 0.0002) {
+                float sigma = rho * 0.0098;
+                float stepTr = exp(-sigma * actualDs);
+                vec3 lit = computeLowerMistLighting(pos, d, h, crest, rho, eye, skyZenith, skyHorizon, sunColor);
+
+                // Smooth aerial perspective merging far mist waves into warm glowing dawn horizon (never bleached white!)
+                float aerial = 1.0 - exp(-sampleT * 0.000044 * max(0.25, cinema.aerial.x));
+                vec3 horizonHaze = mix(skyHorizon * 0.85, skyAlongRay * 0.90, 0.35);
+                lit = mix(lit, horizonHaze, clamp(aerial * 0.84, 0.0, 0.86));
+
+                float weight = tr * (1.0 - stepTr);
+                scatter += weight * lit;
+                moment += weight * sampleT;
+                tr *= stepTr;
+            }
+            t = nextT;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // PASS B: UPPER 3D RAYMARCHED "BURNING SKY / 火烧云" ALTOCUMULUS CANOPY
+    // ------------------------------------------------------------------------
+    marchUpperBurningClouds(eye, d, tMax, jitter, skyZenith, skyHorizon, sunColor, scatter, tr, moment);
+
+    // ------------------------------------------------------------------------
+    // PASS C: VOLUMETRIC CREPUSCULAR GOD-RAYS (丁达尔体积光柱 — IN-SCATTERED)
+    // ------------------------------------------------------------------------
+    scatter += computeCrepuscularGodRays(uv, eye, d, jitter);
+
+    imageStore(cloudLight, p, vec4(scatter, tr));
+    imageStore(sampleDistance, p, vec4(tr < 0.995 ? moment / max(1.0 - tr, 0.001) : tMax));
+}

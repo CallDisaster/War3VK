@@ -1,0 +1,15 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "warvk_spectral.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(rgba16f,binding=8) writeonly uniform image2D solarBeam;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);vec2 uv=(vec2(p)+.5)/vec2(imageSize(solarBeam));
+    float h=max(groundH(),100.*uv.y*uv.y),mu=2.*uv.x-1.;vec3 xyz=vec3(0);
+    for(int g=0;g<groups();g++){
+        vec4 tr=directT(coefficients(g),h,mu);
+        for(int j=0;j<4;j++)xyz+=xyzWeight(4*g+j)*tr[j];
+    }
+    // Alongside the beam, publish the opaque boundary used to integrate it.
+    imageStore(solarBeam,p,vec4(linearRGB(xyz)/120000.,groundH()));
+}

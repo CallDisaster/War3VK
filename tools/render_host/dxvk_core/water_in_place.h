@@ -6,6 +6,7 @@
 #include "../../../src/dxvk/dxvk_context.h"
 #include "../../../src/dxvk/dxvk_device.h"
 #include <chrono>
+namespace warvk::cinema { class NextGenRuntime; }
 
 namespace warvk::host::dxvkcore {
 
@@ -24,7 +25,8 @@ public:
   Reason bind(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx,
       const Rc<dxvk::DxvkImage>& color, const Rc<dxvk::DxvkImage>& depth,
       const d9::FixedFunctionState* fixed, const D3DVIEWPORT9& vp, const dxvk::Matrix4& stockInverseView,
-      const Rc<dxvk::DxvkShader>& stockVS, const Rc<dxvk::DxvkShader>& stockFS, Stats& stats);
+      const Rc<dxvk::DxvkShader>& stockVS, const Rc<dxvk::DxvkShader>& stockFS, Stats& stats,
+      cinema::NextGenRuntime* cinema = nullptr);
   void finishDraw(Reason reason, Stats& stats);
   void beginTiming(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkCommandList>& list, uint64_t submission);
   void endTiming(const Rc<dxvk::DxvkCommandList>& list);
@@ -55,7 +57,8 @@ private:
   bool m_enabled = false, m_first = true, m_drewThisFrame = false;
   Reason m_snapshotResult = Reason::Snapshot;
   Rc<dxvk::DxvkImageView> m_color, m_depth;
-  Rc<dxvk::DxvkShader> m_vs, m_fs;
+  Rc<dxvk::DxvkShader> m_vs, m_fs, m_cinemaFs, m_spectralFs;
+  uint64_t m_cinemaRevision=0;
   Rc<dxvk::DxvkBuffer> m_uniform;
   Uniform m_lastUniform;
   std::chrono::steady_clock::time_point m_tick = std::chrono::steady_clock::now();

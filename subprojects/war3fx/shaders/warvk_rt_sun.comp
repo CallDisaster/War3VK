@@ -1,0 +1,69 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform accelerationStructureEXT scene;
+layout(std430,binding=1) readonly buffer Vertices { float vertex[]; };
+layout(std430,binding=2) readonly buffer Indices { uint index[]; };
+struct Mesh { uvec4 offsets; vec4 alpha; vec4 baseMetal; };
+layout(std430,binding=3) readonly buffer Meshes { Mesh mesh[]; };
+layout(std430,binding=4) readonly buffer Depth { float depth[]; };
+layout(std430,binding=5) buffer Output { uint results[]; };
+layout(binding=6) uniform sampler2D alphaMaps[32];
+struct Witness { vec4 origin; vec4 uvAlpha; uvec4 ids; vec4 bary; };
+layout(std430,binding=7) writeonly buffer Samples { Witness witness[]; };
+layout(push_constant) uniform Frame {
+  mat4 inverseVP;
+  vec4 sun;
+  vec4 depthRange;
+  vec4 eye;
+  uint width,height,cutout;
+} f;
+vec3 attributes(uint base,uint i) {
+  uint k=(base+i)*6u;
+  return vec3(vertex[k+4],vertex[k+5],vertex[k+3]);
+}
+void main() {
+  uvec2 xy=gl_GlobalInvocationID.xy;
+  bool diagnostic=f.cutout==2u;
+  uint lane=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
+  if(diagnostic) xy=uvec2((lane*191u)%f.width,(lane*191u)/f.width);
+  if(xy.x>=f.width || xy.y>=f.height) return;
+  uint pixel=xy.y*f.width+xy.x;
+  float z=depth[pixel];
+  if(z==f.depthRange.z) { if(!diagnostic) results[pixel]=0x80000000u; return; }
+  vec2 ndc=(vec2(xy)/vec2(f.width,f.height)*2.0-1.0)*vec2(1,-1);
+  // Pull the primary depth two float ulps towards the camera before launching.
+  uint raw=floatBitsToUint(z);
+  float nearDepth=uintBitsToFloat(f.depthRange.w>0 ? max(raw,2u)-2u : raw+2u);
+  float zRelative=(nearDepth-f.depthRange.x)*f.depthRange.y-(f.depthRange.w>0?1.0:0.0);
+  precise vec4 h=f.inverseVP*vec4(ndc,zRelative,1);
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q,scene,gl_RayFlagsTerminateOnFirstHitEXT,f.cutout!=0 ? 3u : 1u,
+                        f.eye.xyz+h.xyz/h.w,0.04,f.sun.xyz,1e7);
+  uint candidates=0u;
+  Witness proof=Witness(vec4(f.eye.xyz+h.xyz/h.w,1),vec4(0),uvec4(0xffffffffu,0u,0u,0u),vec4(0));
+  while(rayQueryProceedEXT(q)) {
+    if(rayQueryGetIntersectionTypeEXT(q,false)!=gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+    ++candidates;
+    Mesh m=mesh[rayQueryGetIntersectionInstanceCustomIndexEXT(q,false)];
+    uint i=m.offsets.y+3u*rayQueryGetIntersectionPrimitiveIndexEXT(q,false);
+    vec2 b=rayQueryGetIntersectionBarycentricsEXT(q,false);
+    vec3 attr=(1.0-b.x-b.y)*attributes(m.offsets.x,index[i])+b.x*attributes(m.offsets.x,index[i+1])+b.y*attributes(m.offsets.x,index[i+2]);
+    float texAlpha=textureLod(alphaMaps[nonuniformEXT(m.offsets.z)],attr.xy,0).a;
+    bool accept=texAlpha*m.alpha.x*attr.z>=m.alpha.y;
+    if(diagnostic){
+      proof.uvAlpha=vec4(attr.xy,texAlpha,m.alpha.y);
+      proof.ids.xy=uvec2(rayQueryGetIntersectionInstanceCustomIndexEXT(q,false),rayQueryGetIntersectionPrimitiveIndexEXT(q,false));
+      proof.ids.z=candidates;
+      proof.ids.w+=accept?0u:1u;
+      proof.bary=vec4(b,rayQueryGetIntersectionTEXT(q,false),attr.z);
+    }
+    if(accept)
+      rayQueryConfirmIntersectionEXT(q);
+  }
+  bool blocked=rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionTriangleEXT;
+  if(diagnostic) { witness[lane]=proof;return; }
+  if(f.cutout==0) results[pixel]=blocked?0x20000000u:0u;
+  else results[pixel]|=candidates|(blocked?0x40000000u:0u);
+}

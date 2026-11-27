@@ -1,0 +1,45 @@
+#version 460
+// Periodic height field. Overlapping rounded cells, deformed by two larger
+// scales, form clusters. All frequencies wrap at the same tile boundary.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=8,rgba16f) uniform writeonly image2D atlas;
+vec3 randCell(ivec2 p,int period){
+    // Keep both operands positive, including neighbouring cells at the wrap.
+    uvec2 cell=uvec2(p+2*period)%uint(period);
+    uint h=cell.x*73856093u ^ cell.y*19349663u;
+    uvec3 k=h^uvec3(1597334677u,3812015801u,2798796415u);
+    k^=k>>16u; k*=2246822519u; k^=k>>13u;
+    return vec3(k>>8u)/16777216.;
+}
+vec3 noise(vec2 uv,int period){
+    vec2 p=uv*float(period),f=fract(p);
+    ivec2 i=ivec2(floor(p));
+    f=f*f*(3.-2.*f);
+    return mix(mix(randCell(i,period),randCell(i+ivec2(1,0),period),f.x),
+               mix(randCell(i+ivec2(0,1),period),randCell(i+1,period),f.x),f.y);
+}
+float domes(vec2 uv,int period){
+    vec2 p=uv*float(period),f=fract(p);
+    ivec2 cell=ivec2(floor(p));
+    float top=0.;
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        ivec2 o=ivec2(x,y);
+        vec3 r=randCell(cell+o,period);
+        vec2 q=(f-vec2(o)-(.12+.76*r.xy))/(.67+.37*r.z);
+        float cap=sqrt(max(0.,1.-dot(q,q)))*(.64+.36*r.z);
+        top=max(top,cap);
+    }
+    return top;
+}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    // One repeated texel at both ends gives the clamp sampler a periodic filter footprint.
+    vec2 uv=fract((vec2(p)-.5)/vec2(imageSize(atlas)-2));
+    vec2 warped=uv+.030*(noise(uv,8).xy-.5)+.008*(noise(uv,29).yz-.5);
+    float head=domes(warped,24);
+    float lobes=domes(warped+.003*(noise(uv,53).xy-.5),61);
+    float fine=domes(warped,143);
+    float bank=noise(uv,5).x*.65+noise(uv,11).y*.35;
+    imageStore(atlas,p,vec4(.50*head+.30*lobes+.10*fine+.10*bank,
+                           bank,noise(uv,19).z,1.));
+}

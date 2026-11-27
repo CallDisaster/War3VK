@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WarVK glTF scene manifest",
+  "type": "object",
+  "properties": {
+    "proceduralTestScene": {"type": "boolean", "default": false},
+    "proceduralOrigin": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0,0,0]},
+    "proceduralScale": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,1,1]},
+    "proceduralNormalStrength": {"type": "number", "minimum": 0, "maximum": 10, "default": 1},
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "name": {"type": "string", "minLength": 1},
+          "path": {"type": "string", "minLength": 1},
+          "upAxis": {"enum": ["Y", "Z"], "default": "Y"},
+          "normalStrength": {"type": "number", "minimum": 0, "maximum": 10, "default": 1},
+          "subsurfaceStrength": {"type": "number", "minimum": 0, "maximum": 10, "default": 0},
+          "subsurfaceColor": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,0.5,0.2]},
+          "windSway": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
+          "castShadow": {"type": "boolean", "default": true}
+        },
+        "required": ["path"],
+        "anyOf": [{"required": ["id"]},{"required": ["name"]}]
+      }
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "asset": {"type": "string", "minLength": 1},
+          "pos": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0,0,0]},
+          "rotDeg": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [0,0,0]},
+          "scale": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,1,1]},
+          "tint": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "default": [1,1,1]}
+        },
+        "required": ["asset"]
+      }
+    }
+  }
+}

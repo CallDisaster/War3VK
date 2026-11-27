@@ -6,6 +6,11 @@
 #include "before_ui_effects.h"
 #include "shadow_before_ui.h"
 #include "water_in_place.h"
+#include "surface_materials.h"
+#include "nextgen/nextgen_runtime.h"
+#include "nextgen/game_sky.h"
+#include "rt/geometry_observer.h"
+#include "rt/ray_dxvk.h"
 #include "evidence_recorder.h"
 #include "../d3d9_shader_tokens.h"
 #include "../d3d9_declaration_wire.h"
@@ -478,7 +483,12 @@ struct D3D9Backend::Owner {
   Rc<DxvkInstance> instance;
   Rc<DxvkAdapter> adapter;
   Rc<DxvkDevice> device;
+  std::unique_ptr<rt::core::RayDevice> ray;
   Rc<DxvkContext> context;
+  std::unique_ptr<cinema::NextGenRuntime> cinema;
+  dxvk::war3::gamesky::Options productSky;
+  std::unique_ptr<cinema::GameSky> gameSky;
+  uint64_t captureWaitNs=GpuWaitNs;
   std::array<Buffer, BufferSlots> buffers;
   std::array<Texture, TextureSlots> textures;
   // The highest texture slot ever created: every scan of `textures` stops
@@ -570,10 +580,12 @@ struct D3D9Backend::Owner {
   std::unique_ptr<surface::HostSurfaceTarget> surfaceTarget;
   bool pending = false, diagnosticPresentedReadback = false;
   // Created by the first BeforeUi run; a session without effects owns none.
-  std::unique_ptr<BeforeUiEffects> beforeUi;
+  std::unique_ptr<BeforeUiEffects> beforeUi,legacyPost;
   // Created by the first caster draw or Lighting record.
   std::unique_ptr<ShadowBeforeUi> shadow;
   std::optional<WaterInPlace> water;
+  // Created by the first draw that carries a map's surface material.
+  std::unique_ptr<SurfaceMaterials> materials;
   // Counts every colour/depth pair: the executors' device epoch.
   uint64_t targetGeneration = 0;
   // Frame evidence and the performance log (evidence_recorder.h). The facts
@@ -796,7 +808,7 @@ struct D3D9Backend::Owner {
       WaitTimer timer(reuseProfile ? &stats.reuseWait.gpuWaitNs : nullptr);
       if (reuseProfile)
         ++stats.reuseWait.gpuCalls;
-      result = device->vkd()->vkWaitSemaphores(device->handle(), &wait, GpuWaitNs);
+      result = device->vkd()->vkWaitSemaphores(device->handle(), &wait, captureWaitNs);
     }
     ChargeWait(stats, WaitKind::SettleGpu, settleBegin);
     if (result != VK_SUCCESS) {
@@ -1226,9 +1238,11 @@ struct D3D9Backend::Owner {
     }
   }
 
+  const Rc<DxvkImageView>& worldColor() const {return cinema?cinema->worldColor(colorView):colorView;}
+
   void bindTargets() {
     DxvkRenderTargets targets{};
-    targets.color[0].view = colorView;
+    targets.color[0].view = worldColor();
     targets.depth.view = depthView;
     context->bindRenderTargets(std::move(targets), 0);
   }
@@ -1297,6 +1311,7 @@ struct D3D9Backend::Owner {
       water->collectTiming(stats.gpuCompleted, stats.water);
       water.reset();
     }
+    materials.reset();
     evidence.reset();
     unbindAuthorResources();
     // finish() has already observed the real GPU/resource/frame milestones.
@@ -1319,6 +1334,8 @@ struct D3D9Backend::Owner {
     acquiredImage = nullptr;
     colorSampleView = nullptr;
     beforeUi.reset();
+    cinema.reset();
+    gameSky.reset();
     shadow.reset();
     context = nullptr;
     commands = nullptr;
@@ -1350,13 +1367,16 @@ struct D3D9Backend::Owner {
     specConstants = nullptr;
     clipPlanes = nullptr;
     shaderModules.reset();
+    ray.reset();
     device = nullptr;
     adapter = nullptr;
     instance = nullptr;
   }
 };
 
-D3D9Backend::D3D9Backend() : m_owner(std::make_unique<Owner>()) { }
+D3D9Backend::D3D9Backend(dxvk::war3::gamesky::Options productSky) : m_owner(std::make_unique<Owner>()) {
+  m_owner->productSky=productSky;
+}
 D3D9Backend::~D3D9Backend() noexcept { quarantine(); }
 
 D3D9Backend::Owner& D3D9Backend::active(Admission admission) {
@@ -1392,7 +1412,7 @@ void D3D9Backend::quarantine() noexcept {
 void D3D9Backend::initialize(uint32_t width, uint32_t height, HWND window,
     uint32_t windowProcessId, uint32_t windowThreadId, const wchar_t* windowMarker,
     bool diagnosticPresentedReadback, HANDLE authenticatedPeerProcess, surface::Mode surfaceMode,
-    const D3D9Factory* factory, bool opaqueTarget, uint32_t interval) {
+    const D3D9Factory* factory, bool opaqueTarget, uint32_t interval, std::string_view testMissing) {
   const uint64_t initializationDeadline = GetTickCount64() + 5000;
   try {
     Owner& owner = active();
@@ -1474,7 +1494,19 @@ void D3D9Backend::initialize(uint32_t width, uint32_t height, HWND window,
     m_stats.adapter = properties.deviceName;
     m_stats.vendorId = properties.vendorID;
     m_stats.deviceId = properties.deviceID;
-    owner.device = owner.adapter->createDevice();
+    // A player's explicit in-game sky owns the camera and sun even when an old
+    // film config was left beside the executable.
+    auto cinemaConfig=owner.productSky.enabled ? std::nullopt : cinema::NextGenRuntime::openConfig(windowProcessId);
+    const bool directRequested=cinemaConfig && cinemaConfig->rayDirect;
+    const auto enabled = [directRequested](const wchar_t* name) {
+      if(directRequested && std::wstring_view(name)==L"WARVK_RT_DEVICE")return true;
+      const auto* value = _wgetenv(name);
+      return value && std::wstring_view(value) == L"1";
+    };
+    if (enabled(L"WARVK_RT_DEVICE"))
+      owner.device = rt::createRequestedDevice(*owner.adapter, owner.ray, enabled(L"WARVK_RT_MEASURE"), testMissing);
+    else
+      owner.device = owner.adapter->createDevice();
     // As native creation and SetDepthStencilSurface: the scale is the depth
     // target's R value, and the target is always D32_SFLOAT (D16 maps to it).
     const auto& biasControl = owner.device->features().extDepthBiasControl;
@@ -1513,7 +1545,16 @@ void D3D9Backend::initialize(uint32_t width, uint32_t height, HWND window,
       owner.streamFixedVertex = ring(sizeof(D3D9FixedFunctionVS), "x64-d3d9-stream-fixed-vs");
       owner.streamFixedPixel = ring(sizeof(D3D9FixedFunctionPS), "x64-d3d9-stream-fixed-ps");
     }
+    m_geometry = rt::GeometryObserver::open();
     owner.context = owner.device->createContext();
+    if (owner.productSky.enabled)
+      owner.gameSky=std::make_unique<cinema::GameSky>(owner.device,owner.context,owner.productSky.volumetric,owner.productSky.clouds);
+    if(cinemaConfig){
+      owner.cinema=std::make_unique<cinema::NextGenRuntime>(std::move(*cinemaConfig),owner.device,owner.context);
+      if(directRequested && owner.ray && owner.ray->directMaterials)
+        owner.cinema->gltf.direct=std::make_unique<cinema::DirectLighting>(*owner.ray,bool(owner.cinema->timerOwner));
+      else if(directRequested) std::fprintf(stderr,"Cinema ray direct unavailable; using legacy lighting\n");
+    }
     owner.d3d9Options=std::make_unique<D3D9Options>(owner.device,owner.instance->config());
     const auto& options=*owner.d3d9Options;
     owner.moduleInfo.options = DxsoOptions(owner.device, options, VertexLayout.floatSize());
@@ -1813,6 +1854,8 @@ void D3D9Backend::uploadBuffer(uint32_t id, uint32_t offset, const uint8_t* byte
     // and NOOVERWRITE. The byte total grows by a checked, nonzero count and
     // belongs to the owner, so reusing a slot cannot repeat its generation.
     slot.contentGeneration = m_stats.uploadedBytes;
+    if (m_geometry && !slot.dynamic && !slot.index16)
+      m_geometry->locations.vertices.upload(id,slot.size,offset,bytes,count);
     ++m_stats.uploads;
   } catch (...) { quarantine(); throw; }
 }
@@ -2056,7 +2099,10 @@ void D3D9Backend::clearRegions(const d9::ClearRegions& command) {
       value.color.float32[1] = float((color >> 8) & 255) / 255;
       value.color.float32[2] = float(color & 255) / 255;
       value.color.float32[3] = float((color >> 24) & 255) / 255;
-      clearView(owner.colorView,VK_IMAGE_ASPECT_COLOR_BIT,value);
+      clearView(owner.worldColor(),VK_IMAGE_ASPECT_COLOR_BIT,value);
+      if(owner.cinema && owner.cinema->world && owner.cinema->preWaterDone && !owner.cinema->afterUiBoundary &&
+         owner.cinema->gltf.direct && owner.cinema->gltf.direct->ready())
+        clearView(owner.cinema->gltf.direct->mask().target,VK_IMAGE_ASPECT_COLOR_BIT,VkClearValue{});
     }
     if (command.flags & D3DCLEAR_ZBUFFER) {
       VkClearValue value{};
@@ -2252,9 +2298,111 @@ D3D9Backend::PreparedDraw D3D9Backend::prepareDraw(const DrawState& state,const 
   return result;
 }
 
-void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepared,
+void D3D9Backend::recordCinematicDraw(const DrawState& state, const PreparedDraw& prepared,
     uint32_t constantSlot, bool batched, const DrawState* previous,const d9::FixedFunctionState* fixed, bool waterDraw) {
   Owner& owner = *m_owner;
+  auto& cinema = *owner.cinema;
+  if (cinema.afterUiBoundary && cinema.config.current.hideUi) return;
+  std::optional<DrawState> fullViewportState;
+  const DrawState* activeState = &state;
+  const bool worldOverride = !cinema.afterUiBoundary && fixed && !state.vertexShader &&
+      !prepared.fixedVS.Data.Contents.VertexHasPositionT && cinema.look.camera.enabled;
+  if (worldOverride && cinema.config.current.hideUi) {
+    fullViewportState.emplace(state);
+    fullViewportState->viewport.X = 0;
+    fullViewportState->viewport.Y = 0;
+    fullViewportState->viewport.Width = owner.width;
+    fullViewportState->viewport.Height = owner.height;
+    activeState = &*fullViewportState;
+  }
+  auto winding=CameraWinding::Inherit;
+  if(cinema.look.camera.enabled && !cinema.look.camera.legacyMirror){
+    // Delta replay compares native states. A transformed world draw may be
+    // followed by a screen-space draw carrying exactly the same native state.
+    winding=worldOverride && fixed->transforms[2].m[2][3]>0
+      ? CameraWinding::Reversed : CameraWinding::Original;
+  }
+  const auto& vp = activeState->viewport;
+  std::optional<d9::FixedFunctionState> cinematicFixed;
+  if (worldOverride) {
+    auto& camera=owner.cinema->drawCamera;
+    camera.width=vp.Width;camera.height=vp.Height;camera.x=vp.X;camera.y=vp.Y;
+    camera.minZ=vp.MinZ;camera.maxZ=vp.MaxZ;
+    std::memcpy(camera.projection.data(),&fixed->transforms[2],64);
+    cinematicCamera(camera,owner.cinema->look.camera);
+    cinematicFixed.emplace(*fixed);
+    std::memcpy(&cinematicFixed->transforms[1],camera.view.data(),64);
+    std::memcpy(&cinematicFixed->transforms[2],camera.projection.data(),64);
+    fixed=&*cinematicFixed;
+  }
+  // The first world draw supplies a projection even when the game's camera
+  // annotation is delivered only at BeforeUi. Initialize the LUTs on its open list.
+  if (!cinema.validCamera && !cinema.afterUiBoundary && fixed && !activeState->vertexShader &&
+      !prepared.fixedVS.Data.Contents.VertexHasPositionT) {
+    cinema::Camera first;
+    first.x=vp.X; first.y=vp.Y; first.width=vp.Width; first.height=vp.Height;
+    first.minZ=vp.MinZ; first.maxZ=vp.MaxZ;
+    std::memcpy(first.view.data(),&fixed->transforms[1],64);
+    std::memcpy(first.projection.data(),&fixed->transforms[2],64);
+    if (cinema.camera(first)) {
+      if(cinema.look.spectral && !cinema.hdrActive)cinema.beginHdr(owner.colorView);
+      if (cinema.timers) cinema.timers->drawList = owner.commands.ptr();
+      cinema.prepareSky();
+      owner.context->beginExternalRendering();
+      previous=nullptr;
+    }
+  }
+  if(cinema.config.current.actorOnly){
+    if(!cinema.director.actor->owns(state.filmActorHandle))return;
+    previous=nullptr; // Intervening native draws may have been omitted.
+  }
+  if (waterDraw && !cinema.preWaterDone && fixed) {
+    cinema::Camera camera;
+    std::memcpy(camera.view.data(), &fixed->transforms[1], 64);
+    std::memcpy(camera.projection.data(), &fixed->transforms[2], 64);
+    camera.x=vp.X; camera.y=vp.Y; camera.width=vp.Width; camera.height=vp.Height;
+    camera.minZ=vp.MinZ; camera.maxZ=vp.MaxZ;
+    if (owner.cinema->camera(camera)) {
+      if (cinema.timers) cinema.timers->drawList = owner.commands.ptr();
+      owner.cinema->preWater(owner.colorView,owner.depthView);
+      previous=nullptr; // Restore every game binding after the instanced mesh pass.
+    }
+  }
+  recordDraw(*activeState,prepared,constantSlot,batched,previous,fixed,waterDraw,winding);
+}
+
+void D3D9Backend::observeDraw(const DrawState& state,const PreparedDraw& prepared,const d9::FixedFunctionState* fixed,bool first) {
+  auto& owner=*m_owner;
+  const auto& vb=owner.at(owner.buffers,state.vertexBuffer);
+  const auto* ib = state.indexBuffer ? &owner.at(owner.buffers,state.indexBuffer) : nullptr;
+  const float* origin = fixed && !state.vertexShader && !prepared.fixedVS.Data.Contents.VertexHasPositionT
+      ? fixed->transforms[0].m[3] : nullptr;
+  m_geometry->draw(state,prepared.indexCount,owner.effects.get(D3DRS_ALPHATESTENABLE)!=0,
+      vb.dynamic,ib && ib->dynamic,vb.contentGeneration,ib ? ib->contentGeneration : 0,origin,first);
+  const auto& decl=owner.at(owner.declarations,state.declaration);
+  const float* world=origin ? &fixed->transforms[0].m[0][0] : nullptr;
+  const uint8_t* bytes=vb.dynamic ? static_cast<const uint8_t*>(vb.object->mapPtr(0))
+                                  : m_geometry->locations.vertices.data(state.vertexBuffer,vb.initializedPrefix);
+  bool mask=owner.effects.get(D3DRS_ALPHATESTENABLE)!=0;
+  m_geometry->locations.append(first,state,prepared.indexCount,state.render.alphaBlendEnable?2u:unsigned(mask),
+      decl.elements.data(),decl.count,world,fixed && !state.vertexShader && prepared.fixedVS.Data.Contents.VertexHasPositionT,
+      bytes,vb.initializedPrefix,ib ? &ib->indexBytes : nullptr,vb.contentGeneration,ib ? ib->contentGeneration : 0);
+  if (m_geometry->witness && !state.render.alphaBlendEnable && !mask) {
+    auto& witness=*m_geometry->witness;
+    const auto match=witness.inspect(state,decl.elements.data(),decl.count,world,bytes,
+        vb.initializedPrefix,ib ? &ib->indexBytes : nullptr);
+    witness.sent+=match==rt::BlockerWitness::Match::Equal;
+    witness.unknown+=match==rt::BlockerWitness::Match::Unknown;
+  }
+}
+
+void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepared,
+    uint32_t constantSlot, bool batched, const DrawState* previous,const d9::FixedFunctionState* fixed, bool waterDraw, CameraWinding winding) {
+  Owner& owner = *m_owner;
+  if (owner.gameSky) {
+    if (state.gameSkybox) { owner.gameSky->skippedDraw(); return; }
+    if (previous && previous->gameSkybox) previous=nullptr;
+  }
   const auto& vb = owner.at(owner.buffers, state.vertexBuffer);
   const auto* vs = state.vertexShader?&owner.at(owner.vertexShaders,state.vertexShader):nullptr;
   const auto* ps = state.pixelShader?&owner.at(owner.pixelShaders,state.pixelShader):nullptr;
@@ -2343,7 +2491,20 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     owner.context->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(ps?Rc<DxvkShader>(ps->object):owner.fixedPixelShader->GetShader());
   };
   waterDraw = waterDraw && owner.water && owner.water->enabled();
-  if (!waterDraw) bindGameShaders();
+  // A map's surface material: a lit fixed-function draw of untransformed,
+  // unblended vertices keeps every state and swaps its two stages.
+  bool materialDraw = false;
+  if (!waterDraw && state.surfaceMaterial && fixed && !vs && !ps && state.texture &&
+      !prepared.fixedVS.Data.Contents.VertexHasPositionT &&
+      fixed->render[d9::FFIndex(d9::FFRenderStates, D3DRS_LIGHTING)]) {
+    const DWORD blend = fixed->render[d9::FFIndex(d9::FFRenderStates, D3DRS_VERTEXBLEND)];
+    if (blend == D3DVBF_DISABLE || blend == D3DVBF_0WEIGHTS) {
+      if (!owner.materials) owner.materials = std::make_unique<SurfaceMaterials>();
+      materialDraw = owner.materials->bind(owner.device, owner.context, owner.windowProcessId, state.surfaceMaterial,
+          owner.fixedVertexShader->GetShader(), owner.fixedPixelShader->GetShader());
+    }
+  }
+  if (!waterDraw && !materialDraw) bindGameShaders();
   {
     WaitTimer timer(m_stats.admissionProfile ? &m_stats.admissionSamplerNs : nullptr);
     for(uint32_t i=0;i<d9::PixelTextureStages;++i) {
@@ -2369,7 +2530,13 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
   if(prepared.nullInput)owner.context->bindVertexBuffer(1,DxvkBufferSlice(owner.nullVertex),0);
   if(update.layout)owner.context->setInputLayout(prepared.inputCount, prepared.attributes.data(),prepared.nullInput?2:1,bindings);
   if(update.assembly)owner.context->setInputAssemblyState(DxvkInputAssemblyState(topology(state.primitiveType), false));
-  if(update.raster)owner.context->setRasterizerState(prepared.raster);
+  if(winding==CameraWinding::Reversed){
+    auto raster=prepared.raster;
+    raster.setFrontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    owner.context->setRasterizerState(raster);
+  }else if(update.raster || winding==CameraWinding::Original){
+    owner.context->setRasterizerState(prepared.raster);
+  }
   // Native BindDepthBias; DXVK enables the bias only when it is nonzero.
   DxvkDepthBias depthBias{};
   depthBias.depthBiasConstant=d9::Float(effects.get(D3DRS_DEPTHBIAS))*owner.depthBiasScale;
@@ -2405,6 +2572,20 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
       owner.context->draw(1,&command);
     }
   };
+  // Replay only coverage. The stock fragment's discard, viewport, scissor and
+  // depth comparison decide which set pixels a later native draw supersedes.
+  const auto eraseCoverage=[&](DxvkDepthStencilState depth,DxvkBlendMode blend){
+    if(!owner.cinema || !owner.cinema->gltf.direct || !owner.cinema->preWaterDone || owner.cinema->afterUiBoundary ||
+       !owner.cinema->gltf.direct->ready() || !blend.writeMask())return;
+    DxvkRenderTargets t{};t.color[0].view=owner.cinema->gltf.direct->mask().target;t.depth.view=owner.depthView;
+    owner.context->bindRenderTargets(std::move(t),0);
+    auto readonly=depth;readonly.setDepthWrite(false);owner.context->setDepthStencilState(readonly);
+    DxvkBlendMode erase{};erase.setWriteMask(15);erase.setBlendEnable(true);
+    erase.setColorOp(VK_BLEND_FACTOR_ZERO,VK_BLEND_FACTOR_ZERO,VK_BLEND_OP_ADD);
+    erase.setAlphaOp(VK_BLEND_FACTOR_ZERO,VK_BLEND_FACTOR_ZERO,VK_BLEND_OP_ADD);
+    owner.context->setBlendMode(0,erase);drawGeometry();
+    owner.bindTargets();owner.context->setDepthStencilState(depth);owner.context->setBlendMode(0,blend);
+  };
   if (waterDraw) {
     // Preserve even the original depth-buffer side effect in the reference image.
     const bool referenceWritesDepth = owner.water->referenceStyle() && prepared.depth.depthWrite();
@@ -2417,8 +2598,8 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     const auto stockVS = vs ? vs->object : owner.fixedVertexShader->GetShader();
     const auto stockFS = ps ? ps->object : owner.fixedPixelShader->GetShader();
     owner.water->beginTiming(owner.device, owner.commands, owner.lastSerial + 1);
-    auto reason = owner.water->bind(owner.device, owner.context, owner.color, owner.depth,
-        supported ? fixed : nullptr, vp, owner.fixedTransforms.inverseView, stockVS, stockFS, m_stats.water);
+    auto reason = owner.water->bind(owner.device, owner.context, owner.worldColor()->image(), owner.depth,
+        supported ? fixed : nullptr, vp, owner.fixedTransforms.inverseView, stockVS, stockFS, m_stats.water, owner.cinema.get());
     if (reason == WaterFallback::None) {
       // The fragment supplies covered body colour plus reflected light. Blend
       // it over the live destination so overlapping tiles retain draw order.
@@ -2432,6 +2613,11 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
         auto readOnly = prepared.depth;
         readOnly.setDepthWrite(false);
         owner.context->setDepthStencilState(readOnly);
+      }
+      if(owner.cinema && owner.cinema->gltf.direct){
+        auto waterDepth=prepared.depth;waterDepth.setDepthWrite(false);auto waterBlend=prepared.blend;
+        if(premultiply)waterBlend.setColorOp(VK_BLEND_FACTOR_ONE,VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,VK_BLEND_OP_ADD);
+        eraseCoverage(waterDepth,waterBlend);
       }
       const auto& counters = owner.commands->statCounters();
       const auto before = counters.getCtr(DxvkStatCounter::CmdDrawCalls);
@@ -2450,6 +2636,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     owner.healthy();
     bindGameShaders();
   }
+  if(owner.cinema && owner.cinema->gltf.direct)eraseCoverage(prepared.depth,prepared.blend);
   drawGeometry();
 }
 
@@ -2482,7 +2669,7 @@ void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunction
     canAdd(m_stats.drawBatches,1);
     if(count>1)canAdd(m_stats.batchedDraws,count);
     if(owner.streamMode){canAdd(m_stats.streamDraws,count);canAdd(m_stats.streamFixedDraws,count);}
-    try {
+    const auto recordBatch = [&](auto recordDraw) {
       if(owner.streamMode) {
         for(uint32_t i=0;i<count;++i) {
           if(!states[i].vertexShader&&!owner.fixedVertexShader)
@@ -2521,7 +2708,13 @@ void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunction
       if(count>1)m_stats.batchedDraws+=count;
       for(uint32_t i=0;i<count;++i)if(!states[i].indexBuffer)++m_stats.nonIndexedDraws;
       m_stats.largestDrawBatch=std::max(m_stats.largestDrawBatch,count);
-    } catch(...) {quarantine();throw;}
+    };
+    if (owner.cinema && owner.cinema->world)
+      recordBatch([this](auto&&... args){recordCinematicDraw(args...);});
+    else
+      recordBatch([this](auto&&... args){recordDraw(args...);});
+    if (m_geometry && m_geometry->inWorld())
+      for (uint32_t i=0;i<count;++i) observeDraw(states[i],prepared[i],&fixed[i],i==0);
   } catch(const ProfileRejected&) {throw;}
   catch(...) {quarantine();throw;}
 }
@@ -2544,7 +2737,7 @@ void D3D9Backend::drawBatch(const DrawState* states, uint32_t count, CasterIndex
     canAdd(m_stats.drawBatches, 1);
     if (count > 1) canAdd(m_stats.batchedDraws, count);
     if (owner.streamMode) canAdd(m_stats.streamDraws, count);
-    try {
+    const auto recordBatch = [&](auto recordDraw) {
       if (owner.streamMode) {
         if (owner.streamListDraws > MaxStreamDraws - count) {
           owner.flushStream(m_stats);
@@ -2584,7 +2777,13 @@ void D3D9Backend::drawBatch(const DrawState* states, uint32_t count, CasterIndex
       ++m_stats.drawBatches;
       if (count > 1) m_stats.batchedDraws += count;
       m_stats.largestDrawBatch = std::max(m_stats.largestDrawBatch, count);
-    } catch (...) { quarantine(); throw; }
+    };
+    if (owner.cinema && owner.cinema->world)
+      recordBatch([this](auto&&... args){recordCinematicDraw(args...);});
+    else
+      recordBatch([this](auto&&... args){recordDraw(args...);});
+    if (m_geometry && m_geometry->inWorld())
+      for (uint32_t i=0;i<count;++i) observeDraw(states[i],prepared[i],nullptr,i==0);
   } catch (const ProfileRejected&) { throw; }
     catch (...) { quarantine(); throw; }
 }
@@ -2598,7 +2797,7 @@ void D3D9Backend::flushDraws() {
   } catch(...) { quarantine();throw; }
 }
 void D3D9Backend::addShadowCaster(const DrawState& state, const dxvk::war3::effects::scene::ShadowCaster& record,
-    const dxvk::war3::effects::scene::ShadowCasterAlpha* alpha, uint64_t frameSerial, uint64_t mapEpoch, const CasterIndexSpan& span) {
+    const dxvk::war3::effects::scene::ShadowCasterAlpha* alpha, uint64_t frameSerial, uint64_t mapEpoch, const CasterIndexSpan& span,unsigned batchIndex) {
   requireProfile(m_stats.initialized && frameSerial && mapEpoch, "DXVK D3D9 shadow caster outside a frame");
   // The draw was accepted, so its slots are live; a caster of another shape
   // is the executor's refusal, counted in the frame's outcome.
@@ -2662,7 +2861,20 @@ void D3D9Backend::addShadowCaster(const DrawState& state, const dxvk::war3::effe
     source.primitiveCount = state.primitiveCount;
     const WaitAt at(m_stats, WaitSite::ShadowCaster);
     const auto casterBegin = d9::profile::Ticks();
-    owner.shadow->addCaster(record, source, frameSerial, mapEpoch, owner.targetGeneration);
+    const auto refusal = owner.shadow->addCaster(record, source, frameSerial, mapEpoch, owner.targetGeneration);
+    if(owner.cinema && owner.cinema->director.actor)
+      owner.cinema->director.actor->submitted(record.objectHandle,!refusal);
+    if (m_geometry) {
+      m_geometry->caster(record,state,refusal,batchIndex,alpha!=nullptr);
+      if (!refusal && m_geometry->witness && m_geometry->inWorld() &&
+          !alpha && !state.render.alphaBlendEnable && !fx::scene::IsWaterSurfaceRecord(record)) {
+        auto& witness=*m_geometry->witness;
+        const auto* ib=state.indexBuffer ? &owner.at(owner.buffers,state.indexBuffer).indexBytes : nullptr;
+        witness.admitted+=witness.inspect(state,decl.elements.data(),decl.count,record.world.data(),
+            vb.dynamic ? source.vertexData : m_geometry->locations.vertices.data(state.vertexBuffer,vb.initializedPrefix),
+            vb.initializedPrefix,ib)==rt::BlockerWitness::Match::Equal;
+      }
+    }
     ChargeWait(m_stats, WaitKind::CasterCopy, casterBegin);
     {
       auto& m = m_stats.dynamicRead.modes[fromCopy ? 1 : 0];
@@ -2673,28 +2885,130 @@ void D3D9Backend::addShadowCaster(const DrawState& state, const dxvk::war3::effe
     ++m_stats.shadowCasterDraws;
   } catch (...) { quarantine(); throw; }
 }
-void D3D9Backend::beginWaterScene() {
+const rt::core::RayDevice* D3D9Backend::rayDevice() const { return m_owner->ray.get(); }
+bool D3D9Backend::usesDescriptorBuffer() const { return m_owner->device->canUseDescriptorBuffer(); }
+void D3D9Backend::startSceneExperiment(const wchar_t* directory,bool trace) {
+  auto& o=active();
+  require(o.cinema && (!trace || o.ray), "scene test requires the requested cinema and ray device");
+  o.cinema->gltf.experiment=std::make_unique<cinema::SceneExperiment>(directory,trace?o.ray.get():nullptr);
+}
+void D3D9Backend::settleFixtureWarmup(){
+  active().settle(m_stats);
+}
+void D3D9Backend::fixtureDenseReference(){
+  active().captureWaitNs=120'000'000'000ull;
+}
+void D3D9Backend::fixtureBeforeNative(fx::scene::FramePacket frame,fx::scene::ShadowPacket shadow){
+  auto& o=active();
+  o.beginStream();
+  // This test inserts a native draw between the set and raw BeforeUi passes.
+  o.cinema->resolve(frame,shadow,o.width,o.height);
+  if(o.cinema->timers)o.cinema->timers->drawList=o.commands.ptr();
+  o.cinema->preWater(o.colorView,o.depthView);
+}
+void D3D9Backend::finishSceneExperiment(uint32_t serial) {
+  auto& o=active();
+  o.settle(m_stats);
+  o.beginStream();
+  o.cinema->gltf.experiment->finish(o.cinema->gpu,[&]{o.settle(m_stats);},o.cinema->look,serial);
+}
+DxvkContext& D3D9Backend::beginRayCommands() {
+  auto& owner = active();
+  require(owner.ray && owner.streamMode, "query requires an enabled device and stream");
+  owner.beginStream();
+  return *owner.context;
+}
+
+bool D3D9Backend::testPendingRaySubmission(const rt::core::QueryTicket& ticket) {
+  auto& o = active();
+  require(o.streamOpen && o.ray, "pending query test needs a recorded stream");
+  DxvkFenceCreateInfo info{};
+  auto gate = o.device->createFence(info);
+  VkSemaphoreSignalInfo release{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+  release.semaphore = gate->handle();
+  release.value = 1;
+  bool retained = false;
+  o.context->waitFence(gate,1);
+  try {
+    o.flushStream(m_stats); // production submit waits for CPU submission, not GPU completion
+    retained = !ticket.retired() && gate->getValue()==0 && o.completion->getValue()<o.lastSerial;
+  } catch (...) {
+    if (o.device->getDeviceStatus()==VK_SUCCESS)
+      o.device->vkd()->vkSignalSemaphore(o.device->handle(),&release);
+    throw;
+  }
+  auto rv = o.device->vkd()->vkSignalSemaphore(o.device->handle(),&release);
+  o.device->notifyDeviceErrorFromDriverResult(rv);
+  require(rv==VK_SUCCESS, "releasing query test fence failed");
+  return retained;
+}
+
+void D3D9Backend::beginGeometryScene(uint64_t mapEpoch) {
+  m_geometry->begin(mapEpoch,m_owner->targetGeneration);
+}
+void D3D9Backend::beginWaterScene(const fx::scene::ShadowPacket& shadow) {
   auto& owner = *m_owner;
+  if (owner.cinema) {
+    owner.cinema->beginFrame();
+    if (owner.cinema->timers && owner.streamMode) {
+      owner.beginStream();
+      owner.cinema->timers->drawList = owner.commands.ptr();
+      owner.cinema->timers->beginGpu();
+    }
+    owner.cinema->frameShadow=&shadow;
+  }
   if (!owner.water) owner.water.emplace();
   owner.water->beginScene(owner.device, owner.windowProcessId, m_stats.gpuCompleted, m_stats.water);
 }
 
+bool D3D9Backend::filmActorOnly() const {
+  return m_owner && m_owner->cinema && m_owner->cinema->world && m_owner->cinema->config.current.actorOnly;
+}
 bool D3D9Backend::waterSceneEnabled() const {
   return m_owner && m_owner->water && m_owner->water->enabled();
 }
+bool D3D9Backend::gameSkyEnabled() const {return m_owner && m_owner->gameSky!=nullptr;}
+dxvk::war3::gamesky::Options D3D9Backend::gameSkyOptions(void* peerProcess,uint32_t peerPid) {
+  return cinema::GameSky::forGame(peerProcess,peerPid);
+}
+bool D3D9Backend::cinematicEnabled() const {
+  return m_owner && m_owner->cinema && m_owner->cinema->world;
+}
 
 void D3D9Backend::endShadowFrame() {
+  if (m_geometry) m_geometry->abandon();
+  if (m_owner && m_owner->cinema) {
+    m_owner->cinema->world=false;
+    m_owner->cinema->frameShadow=nullptr;
+    m_owner->cinema->afterUiBoundary=false;
+  }
   if (m_owner && m_owner->water) m_owner->water->endFrame();
   if (m_owner && m_owner->shadow)
     m_owner->shadow->endFrame();
 }
-D3D9Backend::BeforeUiOutcome D3D9Backend::runBeforeUi(const dxvk::war3::effects::scene::FramePacket& packet,
-    const dxvk::war3::effects::scene::ShadowPacket& shadow, uint64_t frameSerial, uint64_t mapEpoch) {
+D3D9Backend::BeforeUiOutcome D3D9Backend::runBeforeUi(const dxvk::war3::effects::scene::FramePacket& gameFrame,
+    const dxvk::war3::effects::scene::ShadowPacket& gameShadow, uint64_t frameSerial, uint64_t mapEpoch) {
   requireProfile(m_stats.initialized && frameSerial && mapEpoch, "DXVK D3D9 BeforeUi outside a frame");
-  requireProfile(!shadow.work() || ShadowBeforeUi::layoutAgrees(), "DXVK D3D9 Lighting layout");
+  requireProfile(!gameShadow.work() || ShadowBeforeUi::layoutAgrees(), "DXVK D3D9 Lighting layout");
   try {
     Owner& owner = active();
     const WaitAt at(m_stats, WaitSite::Effects);
+    auto* cinematic = cinematicEnabled() ? owner.cinema.get() : nullptr;
+    using CinemaPackets=std::pair<fx::scene::FramePacket,fx::scene::ShadowPacket>;
+    std::unique_ptr<CinemaPackets> resolved;
+    if (cinematic) {
+      resolved=std::make_unique<CinemaPackets>(gameFrame,gameShadow);
+      cinematic->resolve(resolved->first,resolved->second,owner.width,owner.height);
+    }
+    if (owner.gameSky && gameShadow.hasLighting && gameShadow.lighting.sunDirection[2]>=0.f) {
+      resolved=std::make_unique<CinemaPackets>(gameFrame,gameShadow);
+      auto& l=resolved->second.lighting;
+      l.sunEnabled=0; l.sunIntensity=0; l.shadowStrength=0;
+      l.timeColorGradingEnabled=0; l.celestialMotionEnabled=0;
+      if (resolved->second.hasVolumetric) resolved->second.volumetric.minSunIntensity=0;
+    }
+    const auto& packet=resolved?resolved->first:gameFrame;
+    const auto& shadow=resolved?resolved->second:gameShadow;
     const auto begin = Clock::now();
     if (!owner.beforeUi)
       owner.beforeUi = std::make_unique<BeforeUiEffects>(owner.device);
@@ -2709,23 +3023,92 @@ D3D9Backend::BeforeUiOutcome D3D9Backend::runBeforeUi(const dxvk::war3::effects:
     // re-applies all of its state at the next draw.
     const auto list = owner.context->beginExternalRendering();
     // The device's registration order: shadows, then the effects over them.
+    if (cinematic && cinematic->mapEpoch!=mapEpoch) {
+      cinematic->clouds.invalidate(); cinematic->mapEpoch=mapEpoch;
+    }
+    if (cinematic) {
+      if (cinematic->timers) cinematic->timers->drawList = list.ptr();
+      cinematic->preWater(owner.colorView,owner.depthView);
+    }
     ShadowOutcome shadowOutcome;
     shadowhost::CasterBoundsCounts boundsCounts;
     if (owner.shadow) {
-      shadowOutcome = owner.shadow->run(list, owner.colorView, owner.depthView, packet, shadow,
-        owner.water && owner.water->drewThisFrame(), m_stats.water.skippedOldPasses,
+      shadowOutcome = owner.shadow->run(list, owner.worldColor(), owner.depthView, packet, shadow,
+        owner.water && owner.water->drewThisFrame(), m_stats.water.skippedOldPasses, cinematic,
         frameSerial, mapEpoch, owner.targetGeneration, m_stats.presentAttempts,
         owner.evidence && owner.evidence->wantsAudit(), boundsCounts);
       if (shadowOutcome.ran) ++m_stats.shadowRuns;
     }
-    const auto stages = owner.beforeUi->run(list, owner.colorView, owner.depthView, packet,
+    auto* direct=cinematic && cinematic->preWaterDone?cinematic->gltf.direct.get():nullptr;
+    if (cinematic && !shadowOutcome.ran){
+      if(direct)direct->resolve(cinematic->gpu,owner.worldColor(),cinematic->timers);
+      cinematic->compose(owner.worldColor(),owner.depthView);
+    }
+    if (owner.gameSky && gameFrame.hasCamera && gameShadow.hasLighting)
+      owner.gameSky->draw(owner.colorView,owner.depthView,gameFrame.camera,gameShadow.lighting,
+        gameShadow.hasFogVolumes?&gameShadow.fogVolumes:nullptr,gameShadow.hasVolumetric,mapEpoch);
+    const auto stages = owner.beforeUi->run(list, owner.worldColor(), owner.depthView, packet,
       frameSerial, mapEpoch, owner.targetGeneration);
+    if(direct && direct->ready()){
+      // Spatial post can scatter set light well inside a protected pixel.
+      // Run it on the original colours too, then select ownership before grade.
+      if(cinematic->timers)cinematic->timers->start(rt::Pass::DirectProtectedPost);
+      if(!owner.legacyPost)owner.legacyPost=std::make_unique<BeforeUiEffects>(owner.device);
+      owner.legacyPost->run(list,direct->legacy.target,owner.depthView,packet,frameSerial,mapEpoch,owner.targetGeneration);
+      direct->protect(cinematic->gpu,owner.worldColor());
+      if(cinematic->timers)cinematic->timers->stop(rt::Pass::DirectProtectedPost);
+    }
+    if (cinematic) cinematic->grade(owner.colorView);
+    bool capture=cinematic && cinematic->validCamera && cinematic->director.wantsFrame(
+        gameFrame.hasCamera?gameFrame.camera.frame:0,uint32_t(m_stats.presentAttempts+1));
+    bool verifyFloats=capture && cinematic->config.current.capture.verifyFinite;
+    auto* filmTimers = cinematic ? cinematic->timers : nullptr;
+    if (capture) {
+      if (filmTimers) filmTimers->start(rt::Pass::Copy);
+      const uint32_t size=owner.width*owner.height*4;
+      auto& buffer=cinematic->readback;
+      if (!buffer || buffer->info().size!=size)
+        buffer=owner.coherentBuffer(size,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_HOST_READ_BIT,"Cinema BeforeUi BGRA",true);
+      owner.context->copyImageToBuffer(buffer,0,0,0,VK_FORMAT_B8G8R8A8_UNORM,owner.color,ColorLayer,{},
+        {owner.width,owner.height,1});
+      if(cinematic->radianceExport || cinematic->termExport)cinematic->exportLighting();
+      if(cinematic->trace && cinematic->lateTrace)cinematic->captureLateTrace(owner.color);
+      if(cinematic->gltf.direct)cinematic->gltf.direct->enqueueAudit(cinematic->gpu);
+      if (verifyFloats) cinematic->enqueueFiniteReadback();
+      if (filmTimers) { filmTimers->stop(rt::Pass::Copy); filmTimers->stop(rt::Pass::Frame); filmTimers->start(rt::Pass::Wait); }
+    }
     if (!owner.streamMode) owner.submit(m_stats, true);
+    if (capture) {
+      if (owner.streamMode) owner.settle(m_stats);
+      if (filmTimers) filmTimers->stop(rt::Pass::Wait);
+      try {
+        if(cinematic->gltf.direct)cinematic->gltf.direct->finishAudit(cinematic->director.frameTime());
+        if(cinematic->radianceExport || cinematic->termExport)cinematic->finishLightingExport();
+        if(cinematic->look.spectralMeter && cinematic->skyMeter)cinematic->skyMeter->finishSpectral(cinematic->director.frameTime(),cinematic->look,cinematic->mistShadow.count,cinematic->mistShadow.sunAgreement);
+        if(cinematic->trace)cinematic->trace->finish(cinematic->director.frameTime());
+        const auto samples=verifyFloats?cinematic->verifyFiniteReadback():0;
+        const auto* pixels = static_cast<const uint8_t*>(cinematic->readback->mapPtr(0));
+        if (filmTimers) {
+          warvk::cinema::PngTiming png;
+          filmTimers->start(rt::Pass::Publish);
+          cinematic->director.writeFrame(pixels,owner.width,owner.height,frameSerial,samples,&png);
+          filmTimers->stop(rt::Pass::Publish);
+          filmTimers->splitPng(png.totalMs,png.streamMs);
+          if(cinematic->gltf.direct)cinematic->gltf.direct->writeBudget(cinematic->config.current.capture.output,cinematic->director.frameTime());
+          if(direct && direct->ready())filmTimers->sunReference=direct->referenceAfterCapture();
+          filmTimers->finish(cinematic->config.current.capture.output,frameSerial,cinematic->director.frameTime());
+        } else cinematic->director.writeFrame(pixels,owner.width,owner.height,frameSerial,samples);
+      }
+      catch (const std::exception& e) {cinematic->director.captureError(e);}
+    }
+    if (cinematic) cinematic->afterUiBoundary=true;
     ++m_stats.beforeUiRuns;
     m_stats.effectResourceBytes = stages.resourceBytes;
     m_stats.beforeUiNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count());
     BeforeUiOutcome outcome;
     outcome.shadow = shadowOutcome;
+    if (m_geometry) m_geometry->finish(frameSerial,m_stats.presentAttempts+1,owner.width,owner.height,gameFrame,gameShadow,shadowOutcome);
     const auto& memory = owner.device->adapter()->memoryProperties();
     for (uint32_t heap = 0; heap < memory.memoryHeapCount; ++heap) {
       const auto stats = owner.device->getMemoryStats(heap);
@@ -3110,6 +3493,7 @@ void D3D9Backend::destroy(ResourceType type, uint32_t id) {
           m_stats.dynamicRead.liveBytes -= std::min<uint64_t>(m_stats.dynamicRead.liveBytes, slot.size);
           m_stats.dynamicRead.copyBytes -= std::min<uint64_t>(m_stats.dynamicRead.copyBytes, slot.vertexBytes.size());
         }
+        if (m_geometry) m_geometry->locations.vertices.erase(id);
         slot = Owner::Buffer{};
       } break;
       case ResourceType::Texture: {

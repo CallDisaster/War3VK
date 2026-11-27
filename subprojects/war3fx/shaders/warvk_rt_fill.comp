@@ -1,0 +1,34 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+#include "war3_cinematic_sampler.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=1) uniform texture2D positions;
+layout(binding=2) uniform texture2D shading;
+layout(binding=3) uniform texture2D baseMetal;
+layout(binding=4) uniform texture2D transmittance;
+layout(binding=5) uniform texture2D emission;
+layout(binding=6) uniform texture2D skyView;
+layout(binding=7) uniform texture2D transmissionAo;
+layout(binding=8,rgba16f) writeonly uniform image2D fill;
+vec3 fresnel(vec3 f0,float cosine){return f0+(1.0-f0)*pow(1.0-cosine,5.0);}
+#include "warvk_rt_legacy_environment.glsl"
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(fill))))return;
+    vec4 pos=texelFetch(sampler2D(positions,linearSampler),p,0);
+    if(pos.w<=0.0)return;
+    vec4 nr=texelFetch(sampler2D(shading,linearSampler),p,0);
+    vec4 base=texelFetch(sampler2D(baseMetal,linearSampler),p,0);
+    vec4 local=texelFetch(sampler2D(emission,linearSampler),p,0);
+    float ao=texelFetch(sampler2D(transmissionAo,linearSampler),p,0).a;
+    float h=max(.05,cinema.altitude.x+(pos.z-cinema.altitude.y)*cinema.altitude.z);
+    vec3 sun=textureLod(sampler2D(transmittance,linearSampler),opticalUv(h,cinema.sun.z),0).rgb*cinema.sunTint.rgb*cinema.sunTint.w;
+    vec3 env=legacyEnvironment(pos.xyz,nr.xyz,normalize(cinema.eyeTime.xyz-pos.xyz),base.rgb,base.a,nr.w,sun);
+#ifdef D2_SPECULAR
+    vec4 value=vec4(ao*env,local.a);
+#else
+    vec4 value=vec4(local.rgb+ao*env,local.a);
+#endif
+    imageStore(fill,p,vec4(unpackHalf2x16(packHalf2x16(value.xy)),unpackHalf2x16(packHalf2x16(value.zw))));
+}

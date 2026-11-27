@@ -16,6 +16,8 @@
 #include "../shadow/war3_shadow_renderer_core.h"
 
 #include <nlohmann/json.hpp>
+#include "war3_local_pipe.h"
+#include "war3_live_link.h"
 
 #include <algorithm>
 #include <atomic>
@@ -5156,6 +5158,12 @@ void HandlePipeClient(HANDLE pipe) {
 void ServerLoop() {
   using namespace dxvk::war3::diagnostics;
   const auto serverToken = BeginStartupStage(StartupStage::ControlServerLoop);
+  LocalPipeAccess access;
+  if (!access.get()) {
+    EndStartupStage(StartupStage::ControlServerLoop, serverToken, 0, ERROR_ACCESS_DENIED);
+    war3dbg::Print("DXVK War3Control: local pipe DACL unavailable\n");
+    return;
+  }
   bool witnessedPipe = false;
   const std::string pipeName = BuildPipeName();
   g_running.store(true, std::memory_order_relaxed);
@@ -5166,12 +5174,12 @@ void ServerLoop() {
     HANDLE pipe = CreateNamedPipeA(
         pipeName.c_str(),
         PIPE_ACCESS_DUPLEX,
-        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_UNLIMITED_INSTANCES,
         64 * 1024,
         64 * 1024,
         0,
-        nullptr);
+        access.get());
     if (pipe == INVALID_HANDLE_VALUE) {
       const DWORD pipeError = GetLastError();
       EndStartupStage(StartupStage::PipeCreate, pipeToken, 0, pipeError);
@@ -5211,11 +5219,13 @@ void InitializeWar3ControlPlane() {
   }
 
   g_stopRequested.store(false, std::memory_order_relaxed);
+  livelink::start();
   *g_serverThread = std::thread(ServerLoop);
   EndStartupStage(StartupStage::ControlServerStart, startToken, 1);
 }
 
 void ShutdownWar3ControlPlane() {
+  livelink::stop();
   g_stopRequested.store(true, std::memory_order_relaxed);
 
   const std::string pipeName = BuildPipeName();

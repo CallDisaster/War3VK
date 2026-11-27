@@ -1,0 +1,16 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "warvk_spectral.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(rgba32f,binding=8) writeonly uniform image2D outputColumns;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    float h=mix(groundH(),ceiling,pow(float(p.y)/127.,2.)),mu=mix(-.25,1.,float(p.x)/1023.);
+    // Store to the top on both sides of the tangent for continuous column interpolation.
+    float end=-(earth+h)*mu+sqrt(max(0.,discriminant(h,mu,ceiling)));
+    vec4 col=vec4(0);float extra=0.;
+    for(int i=0;i<192;i++){float u=(i+.5)/192.,dt=end*2.*u/192.;
+        float z=max(groundH(),pathHeight(h,mu,end*u*u));col+=densities(z)*dt;extra+=exp(-z/2.)*dt;
+    }
+    imageStore(outputColumns,p,col);imageStore(outputColumns,p+ivec2(0,128),vec4(extra));
+}

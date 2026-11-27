@@ -1,0 +1,20 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+#include "warvk_spectral_planet.glsl"
+#include "war3_cinematic_sampler.glsl"
+#include "warvk_catalog.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=4) uniform texture2D solar;
+layout(binding=6) uniform texture2D clearSky;
+layout(rgba32f,binding=8) writeonly uniform image2D result;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),sz=imageSize(result);
+    vec2 uv=(vec2(p)+.5)/vec2(sz);
+    vec3 d=domeDirection(uv);
+    vec3 dx=domeDirection(uv+vec2(1./sz.x,0))-d;
+    vec3 dy=domeDirection(uv+vec2(0,1./sz.y))-d;
+    vec3 l=nightRadiance(d,dx,dy,solar);
+    imageStore(result,p,vec4(textureLod(sampler2D(clearSky,linearSampler),uv,0).rgb+l/1228.8,1));
+}
+

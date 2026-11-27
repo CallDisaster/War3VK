@@ -1,5 +1,13 @@
 @FIXED_FUNCTION@
 
+#ifdef WARVK_CINEMATIC_SKY
+#extension GL_GOOGLE_include_directive : require
+#define CINEMA_FRAME_BINDING 36
+#include "war3_sky_common.glsl"
+layout(binding=35) uniform texture2D cinematicDome;
+layout(binding=37) uniform texture2D cinematicTransmittance;
+#endif
+
 layout(location = 12) in vec3 waterPosition;
 layout(location = 13) in vec4 waterVertexColor;
 layout(set = 0, binding = 32, scalar, row_major) uniform WaterFragment {
@@ -643,6 +651,13 @@ void main() {
             vec3 R = reflect(-V, Nrefl);
             vec3 Rsky = reflect(-V, Ndetail);
             vec3 sky = waterSky(Rsky, water.toSun.z, sunlight, Lglint);
+#ifdef WARVK_CINEMATIC_SKY
+            if (water.lightControls.w > 0.5) {
+                vec3 tr = textureLod(SNAP(cinematicTransmittance), opticalUv(observerHeight(),cinema.sun.z),0).rgb;
+                sky = cinemaSrgb(textureLod(SNAP(cinematicDome),domeUv(Rsky),0).rgb
+                    + celestial(Rsky,tr,1.0/max(cinema.viewport.z,cinema.viewport.w)));
+            }
+#endif
             vec3 reflected = traceWaterReflection(R, sky);
             reflected *= mix(vec3(1.0), mapTint, MapTintShare) * fogVis;
             base = mix(base, vec4(reflected, 1.0), weight);

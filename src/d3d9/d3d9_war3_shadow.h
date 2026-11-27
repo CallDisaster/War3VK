@@ -292,6 +292,10 @@ namespace dxvk {
           m_timestampOwner = owner;
           m_timestampProc = proc;
         }
+        void setFilmTimestampWriter(void* owner, TimestampProc proc) {
+          m_filmTimestampOwner = owner;
+          m_filmTimestampProc = proc;
+        }
         auto& proxyOmittedParts() { return m_omittedParts; }
         float proxyAdmissionBase(war3::effects::scene::CasterClass cls,
                 war3::effects::scene::CasterPartBase part) const {
@@ -988,6 +992,12 @@ namespace dxvk {
 #ifdef _WIN64
         void proxyTimestamp(const Rc<DxvkCommandList>& list, unsigned index) {
           if (m_timestampProc) m_timestampProc(m_timestampOwner, list, index);
+          if (index < 2) filmTimestamp(list, index);
+        }
+        void* m_filmTimestampOwner = nullptr;
+        TimestampProc m_filmTimestampProc = nullptr;
+        void filmTimestamp(const Rc<DxvkCommandList>& list, unsigned index) {
+          if (m_filmTimestampProc) m_filmTimestampProc(m_filmTimestampOwner, list, index);
         }
         void* m_timestampOwner = nullptr;
         TimestampProc m_timestampProc = nullptr;

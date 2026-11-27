@@ -3,6 +3,9 @@
 #include "../../../src/dxvk/dxvk_shader_spirv.h"
 #include <war3_water_in_place_vert.h>
 #include <war3_water_in_place.h>
+#include <war3_cinematic_water.h>
+#include <warvk_spectral_water.h>
+#include "nextgen/nextgen_runtime.h"
 
 namespace warvk::host::dxvkcore {
 using namespace dxvk;
@@ -23,10 +26,9 @@ private:
   DxvkPipelineLayoutBuilder m_layout;
 };
 
-template<size_t N>
-Rc<DxvkShader> makeShader(const Rc<DxvkDevice>& device, const Rc<DxvkShader>& stock,
-                          const uint32_t (&code)[N], bool pixel) {
-  std::array<DxvkBindingInfo, 3> bindings{};
+Rc<DxvkShader> createWaterShader(const Rc<DxvkDevice>& device,const Rc<DxvkShader>& stock,
+                          const uint32_t* code,size_t words,bool pixel,bool cinematic) {
+  std::array<DxvkBindingInfo, 6> bindings{};
   auto& uniform = bindings[0];
   uniform.binding = uniform.resourceIndex = UniformSlot;
   uniform.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -34,19 +36,29 @@ Rc<DxvkShader> makeShader(const Rc<DxvkDevice>& device, const Rc<DxvkShader>& st
   uniform.flags.set(DxvkDescriptorFlag::UniformBuffer);
   for (unsigned i = 1; i < bindings.size(); ++i) {
     auto& image = bindings[i];
-    image.binding = image.resourceIndex = i == 1 ? ColorSlot : DepthSlot;
+    image.binding = image.resourceIndex = UniformSlot + i;
     image.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     image.viewType = VK_IMAGE_VIEW_TYPE_2D;
     image.access = VK_ACCESS_SHADER_READ_BIT;
   }
   DxvkSpirvShaderCreateInfo info;
+  if (cinematic) {
+    bindings[4] = uniform;
+    bindings[4].binding = 36;
+    bindings[4].resourceIndex = 64; // CinemaGpu frame UBO
+  }
   info.bindings = bindings.data();
-  info.bindingCount = pixel ? bindings.size() : 1u;
+  info.bindingCount = cinematic ? 6u : pixel ? 3u : 1u;
   info.flatShadingInputs = stock->getShaderMetadata().flatShadingInputs;
   info.debugName = pixel ? "War3 in-place water FS" : "War3 in-place water VS";
-  Rc<DxvkShader> shader = new WaterShader(stock, info, SpirvCodeBuffer(N, code));
+  Rc<DxvkShader> shader = new WaterShader(stock, info, SpirvCodeBuffer(words, code));
   device->registerShader(shader);
   return shader;
+}
+template<size_t N>
+Rc<DxvkShader> makeShader(const Rc<DxvkDevice>& device,const Rc<DxvkShader>& stock,
+                          const uint32_t (&code)[N],bool pixel) {
+  return createWaterShader(device,stock,code,N,pixel,false);
 }
 
 Rc<DxvkImageView> snapshotView(const Rc<DxvkDevice>& device, const DxvkImageCreateInfo& source,
@@ -104,11 +116,12 @@ WaterInPlace::Reason WaterInPlace::snapshot(const Rc<DxvkDevice>& device, const 
   const auto& c = color->info();
   const auto& d = depth->info();
   if (c.sampleCount != VK_SAMPLE_COUNT_1_BIT || d.sampleCount != VK_SAMPLE_COUNT_1_BIT) return Reason::Msaa;
-  if (c.format != VK_FORMAT_B8G8R8A8_UNORM || d.format != VK_FORMAT_D32_SFLOAT ||
+  if ((c.format != VK_FORMAT_B8G8R8A8_UNORM && c.format != VK_FORMAT_R16G16B16A16_SFLOAT &&
+       c.format != VK_FORMAT_R32G32B32A32_SFLOAT) || d.format != VK_FORMAT_D32_SFLOAT ||
       c.extent.width != d.extent.width || c.extent.height != d.extent.height ||
       !(c.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(d.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
     return Reason::Format;
-  if (!m_color) {
+  if (!m_color || m_color->info().format!=c.format || m_color->image()->info().extent.width!=c.extent.width || m_color->image()->info().extent.height!=c.extent.height) {
     constexpr auto need = VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT |
                           VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
     for (auto format : {c.format, d.format})
@@ -224,7 +237,7 @@ void WaterInPlace::bindUniform(const Rc<DxvkDevice>& device, const Rc<DxvkContex
 WaterInPlace::Reason WaterInPlace::bind(const Rc<DxvkDevice>& device, const Rc<DxvkContext>& ctx,
     const Rc<DxvkImage>& color, const Rc<DxvkImage>& depth, const d9::FixedFunctionState* fixed,
     const D3DVIEWPORT9& vp, const Matrix4& stockInverseView,
-    const Rc<DxvkShader>& stockVS, const Rc<DxvkShader>& stockFS, Stats& stats) {
+    const Rc<DxvkShader>& stockVS, const Rc<DxvkShader>& stockFS, Stats& stats, cinema::NextGenRuntime* cinema) {
   if (m_first) {
     m_first = false;
     m_snapshotResult = Reason::Snapshot;
@@ -238,16 +251,35 @@ WaterInPlace::Reason WaterInPlace::bind(const Rc<DxvkDevice>& device, const Rc<D
   if (!fixed) return Reason::DrawState;
   Uniform data{};
   if (!fillUniform(data, *fixed, vp, stockInverseView)) return Reason::Projection;
+  const bool physical = cinema && cinema->world && cinema->validCamera && cinema->look.sky && cinema->sky.skyViewLutView();
   try {
     if (!m_vs) m_vs = makeShader(device, stockVS, war3_water_in_place_vert, false);
     if (!m_fs) m_fs = makeShader(device, stockFS, war3_water_in_place, true);
+    if(physical && cinema->look.spectral && !m_spectralFs)
+      m_spectralFs=createWaterShader(device,stockFS,warvk_spectral_water,std::size(warvk_spectral_water),true,true);
+    if (physical && !cinema->look.spectral && (!m_cinemaFs || m_cinemaRevision!=cinema->gpu.shaders.revision())) {
+      m_cinemaFs=cinema->gpu.shaders.getWater(war3_cinematic_water,std::size(war3_cinematic_water),
+        [device,stockFS](const uint32_t* code,size_t words){return createWaterShader(device,stockFS,code,words,true,true);});
+      m_cinemaRevision=cinema->gpu.shaders.revision();
+    }
   } catch (...) { return Reason::Pipeline; }
   try {
+    if (physical) {
+      if(cinema->look.catalog){
+        // Reflected catalogue positions must reproduce when a chunk is reopened.
+        data.time=std::fmod(cinema->look.u.eyeTime.w*m_settings.waveSpeed,256.f);
+      }
+      data.lightControls.w = 1;
+      data.toSun = cinema->look.u.sun;
+      data.sunColor = cinema->look.u.sunTint;
+      ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT,35,Rc<DxvkImageView>(cinema->sky.skyViewLutView()));
+      ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT,37,Rc<DxvkImageView>(cinema->sky.transmittanceLutView()));
+    }
     bindUniform(device, ctx, data);
     ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, ColorSlot, Rc<DxvkImageView>(m_color));
     ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, DepthSlot, Rc<DxvkImageView>(m_depth));
     ctx->bindShader<VK_SHADER_STAGE_VERTEX_BIT>(Rc<DxvkShader>(m_vs));
-    ctx->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(Rc<DxvkShader>(m_fs));
+    ctx->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(Rc<DxvkShader>(physical ? (cinema->look.spectral ? m_spectralFs : m_cinemaFs) : m_fs));
   } catch (...) { return Reason::Resources; }
   return Reason::None;
 }

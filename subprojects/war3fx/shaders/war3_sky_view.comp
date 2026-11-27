@@ -1,0 +1,61 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=4) uniform texture2D transmittance;
+layout(binding=5) uniform texture2D multipleScattering;
+#include "war3_cinematic_sampler.glsl"
+layout(binding=8,rgba16f) writeonly uniform image2D resultLut;
+// Lat-long physical radiance field (v13):
+//   - Luminous creamy champagne-gold sky breaks behind backlit burning-sky clouds (Photo 2 & Photo 1!)
+//   - Rich glowing horizon slit that NEVER bleaches out the blazing solar disc
+//   - Deep velvety astronomical indigo twilight/night sky for Act I Starlit Mirror Lake
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy); if(any(greaterThanEqual(p,imageSize(resultLut)))) return;
+    vec3 d=domeDirection((p+.5)/vec2(imageSize(resultLut))), sun=cinema.sun.xyz;
+    float r=groundRadius+observerHeight(), ds=pathLength(r,d.z)/32.0, c=dot(d,sun);
+    vec3 tr=vec3(1), radiance=vec3(0);
+    for(int i=0;i<32;i++) {
+        vec3 pos=vec3(0,0,r)+d*((i+.5)*ds); float h=length(pos)-groundRadius;
+        vec2 uv=opticalUv(h,dot(normalize(pos),sun));
+        vec3 incoming=textureLod(sampler2D(transmittance,linearSampler),uv,0).rgb;
+        vec3 multi=textureLod(sampler2D(multipleScattering,linearSampler),uv,0).rgb;
+        vec3 ray,mie,ext; medium(h,ray,mie,ext); vec3 seg=exp(-ext*ds);
+        vec3 scatter=incoming*(ray*(3.0/(16.0*skyPi))*(1.0+c*c)+mie*hgPhase(c,cinema.atmosphere.z))+(ray+mie)*multi;
+        radiance+=tr*scatter*(1.0-seg)/max(ext,vec3(1e-8)); tr*=seg;
+    }
+    radiance*=cinema.sunTint.rgb*cinema.sunTint.w;
+    float lowSun=1.0-smoothstep(-0.04,0.22,max(0.0,sun.z));
+    float sunUp=smoothstep(-0.10,0.02,sun.z);
+
+    // Warm dawn sky compression preserving fiery gold headroom for the solar orb
+    vec3 comp=radiance/(1.0+radiance*vec3(0.38,0.56,0.95));
+    radiance=mix(radiance,comp,lowSun*0.85);
+
+    float horizSlit=exp(-abs(d.z)*15.5);
+    // Broad luminous golden-cream sky vault shining through upper burning-cloud breaks (Photo 2!)
+    float upperVault=smoothstep(-0.01,0.06,d.z)*exp(-max(0.0,d.z)*1.85);
+    float sunAzAlign=pow(max(0.0,dot(normalize(vec2(d.x,d.y)+vec2(1e-5)),normalize(vec2(sun.x,sun.y)+vec2(1e-5)))),1.45);
+    float glowAmt=clamp(cinema.aerial.z-1.0,0.0,2.2)*lowSun*sunUp;
+
+    // Steer slit & vault hue gently with cloudTint warmth so Golden Sea has incandescent champagne-cream breaks
+    // while Crimson Sunrise has fiery amber-cream breaks!
+    vec3 slitGold=mix(vec3(0.95,0.34,0.06),vec3(1.12,0.78,0.24),0.30+0.70*sunAzAlign);
+    vec3 vaultCream=mix(vec3(0.88,0.48,0.18),vec3(1.15,0.96,0.62),0.38+0.62*sunAzAlign);
+    radiance+=slitGold*(glowAmt*horizSlit*(0.16+0.34*sunAzAlign))
+             +vaultCream*(glowAmt*upperVault*(0.24+0.44*sunAzAlign));
+
+    // Smooth upper shoulder so glowing sky breaks reach luminous ~0.92 champagne-cream without clipping the sun!
+    radiance=mix(radiance,radiance/(1.0+radiance*vec3(0.24,0.30,0.46)),lowSun*0.78);
+
+    // Deep velvety starlit alpine night sky floor (Act I Mirror Lake!) with subtle moonlit indigo horizon mist
+    float nightAmt=1.0-smoothstep(-0.14,-0.01,sun.z);
+    vec3 nightZenith=vec3(0.0025,0.0045,0.0125);
+    vec3 nightHorizon=vec3(0.010,0.018,0.042)+vec3(0.008,0.012,0.022)*pow(max(0.0,dot(d,cinema.moon.xyz)),3.0)*cinema.night.y;
+    vec3 nightBase=mix(nightZenith,nightHorizon,exp(-max(0.0,d.z)*5.5));
+    // Subtle pre-dawn astronomical indigo-amber kiss on the eastern horizon when sun is at -5..-1 deg
+    float preDawn=smoothstep(-0.14,-0.02,sun.z)*(1.0-smoothstep(-0.02,0.04,sun.z));
+    vec3 preDawnGlow=vec3(0.24,0.075,0.045)*exp(-abs(d.z)*10.0)*pow(max(0.0,sunAzAlign),2.2)*preDawn;
+
+    imageStore(resultLut,p,vec4(radiance+nightBase*nightAmt+preDawnGlow+vec3(.0004,.0007,.0018),1));
+}

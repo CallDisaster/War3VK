@@ -1,5 +1,7 @@
 #include "../../../d3d9_war3_scene.h"
+#include "../../effects/war3_shadow_scene_input.h"
 #include "../war3_shadow_capture_frontend.h"
+#include "../war3_shadow_replay_validation.h"
 #include "../war3_shadow_drawtime_cache_policy.h"
 #include "../war3_shadow_generation_backed_stream.h"
 #include "../war3_shadow_pinned_upload_policy.h"
@@ -12,6 +14,8 @@
 #include <iostream>
 #include <limits>
 #include <vector>
+
+namespace dxvk { Logger Logger::s_instance("war3_shadow_producer_completeness_test.log"); }
 
 namespace {
 
@@ -36,6 +40,49 @@ bool testProducerCompletenessStampAndSaturation() {
                "frame stamp mismatch was accepted") ||
       !require(!completeness.accepts(41u, 8u, 9u),
                "map stamp mismatch was accepted"))
+    return false;
+  // The oversize index upload produces no colour packet or caster annotation.
+  namespace effects = dxvk::war3::effects;
+  effects::scene::ShadowPacket packet{};
+  packet.hasFrame = true;
+  packet.frame.casters = 1 + !policy::ProxyIndexUploadExceedsBuffer(true,0,21000,98304);
+  effects::ShadowCasterAccount account{};
+  account.received = 1;
+  dxvk::War3FrameScene receivedScene{};
+  effects::SealShadowScene(receivedScene,packet,account,41,7,9);
+  if (!require(receivedScene.producerCompleteness.accepts(41,7,9),"front-refused upload broke a complete frame"))
+    return false;
+  ++packet.frame.casters; // live draw with a missing annotation
+  effects::SealShadowScene(receivedScene,packet,account,41,7,9);
+  if (!require(!receivedScene.producerCompleteness.accepts(41,7,9) &&
+      receivedScene.producerCompleteness.arenaAdmissionCount==1 &&
+      receivedScene.producerCompleteness.reasonMask==uint32_t(dxvk::War3RequiredCasterOmissionReason::ArenaAdmission),
+      "an unexplained count mismatch did not reject the whole scene"))
+    return false;
+  --packet.frame.casters;
+  receivedScene.producerCompleteness = {};
+  account.refused = 1;
+  effects::SealShadowScene(receivedScene,packet,account,41,7,9);
+  if (!require(!receivedScene.producerCompleteness.accepts(41,7,9) &&
+               receivedScene.producerCompleteness.requiredCasterOmissionCount==1,
+               "executor refusal was mistaken for an invisible colour draw"))
+    return false;
+  constexpr uint32_t capacity = 16384 * 32;
+  constexpr uint32_t refused = 16385 * 32;
+  const bool match = policy::MatchesProxyVertexUpload(true, 0, 0, 0, 16385, 32, refused, capacity);
+  unsigned accounted = 2;
+  const unsigned before = 1;
+  if (!require(match, "matched oversize VB was ignored") ||
+      !require(!policy::MatchesProxyVertexUpload(false, 0, 0, 0, 16385, 32, refused, capacity),
+               "unrelated VB matched an earlier failed upload") ||
+      !require(!policy::MatchesProxyVertexUpload(true, 0, 0, 0, 16384, 32, refused, capacity),
+               "a different submission consumed the failed upload") ||
+      !require(!policy::RestoreFrontRefusedCaster(match, false, accounted, before) && accounted == 2,
+               "successful sparse colour draw or device failure lost its caster") ||
+      !require(!policy::RestoreFrontRefusedCaster(false, true, accounted, before) && accounted == 2,
+               "unrelated rejection changed the required set") ||
+      !require(policy::RestoreFrontRefusedCaster(match, true, accounted, before) && accounted == 1,
+               "a witnessed front refusal stayed in the required set"))
     return false;
   completeness.note(dxvk::War3RequiredCasterOmissionReason::IndexAllocBudget,
                     true);

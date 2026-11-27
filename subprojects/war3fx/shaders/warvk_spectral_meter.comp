@@ -1,0 +1,33 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+#include "war3_cinematic_sampler.glsl"
+#include "warvk_spectral_disc.glsl"
+layout(binding=1) uniform texture2D sceneColor;
+layout(binding=2) uniform texture2D sceneDepth;
+layout(binding=4) uniform texture2D solarBeam;
+layout(binding=5) uniform texture2D clouds;
+layout(binding=6) uniform texture2D skyView;
+layout(std140,binding=3) uniform Meter {vec4 camera;} meter;
+layout(r32f,binding=8) writeonly uniform image2D luminance;
+layout(local_size_x=8,local_size_y=8) in;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(luminance);
+    if(any(greaterThanEqual(p,size)))return;
+    vec2 uv=(vec2(p)+.5)/vec2(size);
+    ivec2 pixel=ivec2(uv*textureSize(sampler2D(sceneColor,linearSampler),0));
+    float depth=texelFetch(sampler2D(sceneDepth,linearSampler),pixel,0).r;
+    vec3 rgb=cinemaLinear(texelFetch(sampler2D(sceneColor,linearSampler),pixel,0).rgb);
+    if(skyDepth(depth)){
+        vec3 d=viewRay(vec2(pixel)+.5);
+        float h=spectralObserverHeight();
+        vec3 beam=spectralBeam(textureLod(sampler2D(solarBeam,linearSampler),opticalUv(h,d.z),0),h,d.z);
+        rgb=textureLod(sampler2D(skyView,linearSampler),domeUv(d),0).rgb+
+            spectralCelestial(d,beam,1./max(cinema.viewport.z,cinema.viewport.w));
+        if(cinema.cloudPhase.w>0.){
+            vec4 cloud=textureLod(sampler2D(clouds,linearSampler),uv,0);
+            rgb=cloud.rgb+cloud.a*rgb;
+        }
+    }
+    imageStore(luminance,p,vec4(dot(rgb,vec3(.2126,.7152,.0722))/meter.camera.x));
+}

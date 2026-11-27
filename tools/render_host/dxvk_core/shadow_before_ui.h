@@ -1,4 +1,5 @@
 #pragma once
+namespace warvk::cinema { class NextGenRuntime; }
 // The shadow pass of the x64 host: War3ShadowReceiverPass, the same source as
 // the x86 device's (src/d3d9/d3d9_war3_shadow*.cpp), fed from the frame's
 // shadow records and from the caster draws the session marked.
@@ -59,7 +60,7 @@ public:
 
   // A draw of this frame that carried a ShadowCaster record. Called before any
   // later upload is applied: a dynamic buffer still holds what the draw read.
-  void addCaster(const dxvk::war3::effects::scene::ShadowCaster& record, const ShadowCasterSource& source,
+  unsigned addCaster(const dxvk::war3::effects::scene::ShadowCaster& record, const ShadowCasterSource& source,
       uint64_t frameSerial, uint64_t mapEpoch, uint64_t deviceEpoch);
   // Runs the pass over the frame's casters and forgets them. A changed epoch
   // pair invalidates what the pass kept, as the device does at a map change.
@@ -67,7 +68,7 @@ public:
       const dxvk::Rc<dxvk::DxvkImageView>& color, const dxvk::Rc<dxvk::DxvkImageView>& depth,
       const dxvk::war3::effects::scene::FramePacket& packet,
       const dxvk::war3::effects::scene::ShadowPacket& shadow,
-      bool inPlaceWater, uint64_t& skippedWaterPasses,
+      bool inPlaceWater, uint64_t& skippedWaterPasses, cinema::NextGenRuntime* cinematic,
       uint64_t frameSerial, uint64_t mapEpoch, uint64_t deviceEpoch, uint64_t presents,
       bool evidenceRing, shadowhost::CasterBoundsCounts& boundsCounts);
   // The frame ended without a run: its casters go with it.

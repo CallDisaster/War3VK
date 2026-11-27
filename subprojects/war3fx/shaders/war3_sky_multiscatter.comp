@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "war3_sky_common.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=4) uniform texture2D transmittance;
+#include "war3_cinematic_sampler.glsl"
+layout(binding=8,rgba16f) writeonly uniform image2D resultLut;
+// Average the light returned from different directions at one height/sun angle.
+// The isotropic return feeds higher scattering orders in the sky-view integration.
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy); vec2 uv=(p+.5)/vec2(imageSize(resultLut));
+    float h=100.0*uv.y*uv.y, r=groundRadius+h, sunMu=2.0*uv.x-1.0;
+    vec3 sun=vec3(sqrt(max(0.0,1.0-sunMu*sunMu)),0,sunMu), lum=vec3(0), feedback=vec3(0);
+    // Uniform solid-angle quadrature. Integrate direct light and the response to unit isotropic radiance.
+    for(int j=0;j<16;j++) {
+        float mu=(j+.5)/8.0-1.0,a=2.39996323*j;
+        vec3 d=vec3(sqrt(1.0-mu*mu)*vec2(cos(a),sin(a)),mu), tr=vec3(1);
+        float ds=pathLength(r,mu)/12.0;
+        for(int i=0;i<12;i++) {
+            vec3 pos=vec3(0,0,r)+d*(i+.5)*ds; float alt=length(pos)-groundRadius;
+            vec3 ray,mie,ext; medium(alt,ray,mie,ext);
+            vec3 segment=exp(-ext*ds), w=tr*(1.0-segment)*(ray+mie)/max(ext,vec3(1e-8));
+            lum+=w*textureLod(sampler2D(transmittance,linearSampler),opticalUv(alt,dot(normalize(pos),sun)),0).rgb;
+            feedback+=w; tr*=segment;
+        }
+    }
+    imageStore(resultLut,p,vec4(lum/(16.0*4.0*skyPi)/max(vec3(.05),1.0-feedback/16.0),1));
+}
