@@ -10,15 +10,56 @@ layout(location = 12) in vec4 materialView;
 layout(location = 13) in vec4 materialDiffuse;
 layout(location = 14) in vec4 materialAmbient;
 layout(location = 15) in vec4 materialSun;
+layout(location = 16) in vec3 materialWorld;
+layout(location = 17) flat in vec3 materialToWorldX;
+layout(location = 18) flat in vec3 materialToWorldY;
+layout(location = 19) flat in vec3 materialToWorldZ;
 layout(set = 0, binding = 40, scalar) uniform SurfaceMaterial {
     vec4 factors;  // normal scale, green sign along +v, roughness, metallic
     vec4 more;     // occlusion, specular, has a normal map, has an orm map
-    vec4 view;     // x: 0 lit, 1 normal, 2 roughness, 3 metalness, 4 occlusion, 5 base colour
+    vec4 view;     // x: 0 lit, 1 normal, 2 roughness, 3 metalness, 4 occlusion, 5 base colour;
+                   // y: has a detail normal map, z: has a detail orm map,
+                   // w: how much the ambient follows the mapped normal against the surface's own
+    vec4 detail;   // x: repeats per world unit, y: strength, z/w: the detail orm map's mean red/green
+    vec4 colour;   // x: has a detail colour map, y: its mean brightness
+#ifdef WARVK_MATERIAL_SPLAT
+    // Layered detail, by mask channel (R, G, B, A):
+    vec4 splatRepeat;  // the set's repeats per world unit; 0: the channel has no set
+    vec4 splatOrmR;    // its ORM map's mean red
+    vec4 splatOrmG;    // its ORM map's mean green
+    vec4 splatBright;  // its colour map's mean brightness
+    vec4 splatMaps;    // its maps: 1 normal + 2 ORM + 4 colour
+    vec4 splatViewR;   // the set's colour in the weights view: red,
+    vec4 splatViewG;   // green
+    vec4 splatViewB;   // and blue
+#endif
 } material;
 layout(set = 0, binding = 41) uniform texture2D materialNormal;
 layout(set = 0, binding = 42) uniform texture2D materialOrm;
+// The detail maps; with layered detail, those of the mask's red channel.
+layout(set = 0, binding = 43) uniform texture2D materialDetailNormal;
+layout(set = 0, binding = 44) uniform texture2D materialDetailOrm;
+layout(set = 0, binding = 45) uniform texture2D materialDetailColour; // brightness only (BC4)
+#ifdef WARVK_MATERIAL_SPLAT
+layout(set = 0, binding = 46) uniform texture2D materialMask;          // RGBA weights, linear
+layout(set = 0, binding = 47) uniform texture2D materialDetailNormalG;
+layout(set = 0, binding = 48) uniform texture2D materialDetailOrmG;
+layout(set = 0, binding = 49) uniform texture2D materialDetailColourG;
+layout(set = 0, binding = 50) uniform texture2D materialDetailNormalB;
+layout(set = 0, binding = 51) uniform texture2D materialDetailOrmB;
+layout(set = 0, binding = 52) uniform texture2D materialDetailColourB;
+layout(set = 0, binding = 53) uniform texture2D materialDetailNormalA;
+layout(set = 0, binding = 54) uniform texture2D materialDetailOrmA;
+layout(set = 0, binding = 55) uniform texture2D materialDetailColourA;
+#endif
 
 const float MaterialPi = 3.14159265359;
+
+// Normal maps arrive as BC5: x and y, z follows (BGRA8 maps give the same).
+vec3 materialUnpackNormal(vec4 texel) {
+    vec2 xy = texel.xy * 2.0 - 1.0;
+    return vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+}
 
 // Tangent frame from screen derivatives (no stored tangents in MDX): the
 // surface gradients of u and v (Schueler's cotangent frame). Dividing by the
@@ -42,6 +83,54 @@ vec2 materialEnvironment(float roughness, float NoV) {
     float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
     return vec2(-1.04, 1.04) * a004 + r.zw;
 }
+
+#ifdef WARVK_MATERIAL_SPLAT
+#define DETAIL_SAMPLER sampler_heap[loadSamplerHeapIndex(7u)]
+// The mixed detail of a layered material: per projection axis a tangent-space
+// normal, the ORM variation around each map's mean, the brightness variation.
+// Each starts as a flat, neutral share for the weight without a set.
+struct MaterialSplat { vec3 nX, nY, nZ; vec2 orm; float bright; };
+
+vec3 materialSplatNormal(texture2D map, vec2 uv, vec2 dx, vec2 dy, float axis) {
+    return axis > 0.0 ? materialUnpackNormal(textureGrad(sampler2D(map, DETAIL_SAMPLER), uv, dx, dy)) : vec3(0.0, 0.0, 1.0);
+}
+
+vec4 materialSplatSample(texture2D map, vec2 uv, vec2 dx, vec2 dy, float axis) {
+    return axis > 0.0 ? textureGrad(sampler2D(map, DETAIL_SAMPLER), uv, dx, dy) * axis : vec4(0.0);
+}
+
+// One mask channel's set with weight k. The pixel's sets and axes differ from
+// its neighbours', so the samples take their gradients from the caller.
+void materialSplatSet(inout MaterialSplat s, float k, float repeat, float maps, vec2 ormMean, float brightMean,
+                      texture2D normalMap, texture2D ormMap, texture2D colourMap,
+                      vec3 w, vec3 P, vec3 dPx, vec3 dPy) {
+    vec3 p = P * repeat, dx = dPx * repeat, dy = dPy * repeat;
+    int bits = int(maps + 0.5);
+    if ((bits & 1) != 0) {
+        s.nX += k * materialSplatNormal(normalMap, p.zy, dx.zy, dy.zy, w.x);
+        s.nY += k * materialSplatNormal(normalMap, p.xz, dx.xz, dy.xz, w.y);
+        s.nZ += k * materialSplatNormal(normalMap, p.xy, dx.xy, dy.xy, w.z);
+    } else {
+        s.nX.z += k; s.nY.z += k; s.nZ.z += k;
+    }
+    if ((bits & 2) != 0) {
+        vec2 o = materialSplatSample(ormMap, p.zy, dx.zy, dy.zy, w.x).rg
+               + materialSplatSample(ormMap, p.xz, dx.xz, dy.xz, w.y).rg
+               + materialSplatSample(ormMap, p.xy, dx.xy, dy.xy, w.z).rg;
+        s.orm += k * o / ormMean;
+    } else {
+        s.orm += vec2(k);
+    }
+    if ((bits & 4) != 0) {
+        float b = materialSplatSample(colourMap, p.zy, dx.zy, dy.zy, w.x).r
+                + materialSplatSample(colourMap, p.xz, dx.xz, dy.xz, w.y).r
+                + materialSplatSample(colourMap, p.xy, dx.xy, dy.xy, w.z).r;
+        s.bright += k * b / brightMean;
+    } else {
+        s.bright += k;
+    }
+}
+#endif
 
 void main() {
     in_Color0 = vec4(1.0, 1.0, 1.0, materialDiffuse.a);
@@ -72,10 +161,11 @@ void main() {
     if (dot(N, face) < 0.0) N = -N;
 
     vec2 uv = in_Texcoord0.xy;
+    vec3 geometric = N;
     // The base texture's own sampler: its wrap and filtering.
 #define MATERIAL_SAMPLER sampler_heap[loadSamplerHeapIndex(0u)]
     if (material.more.z > 0.5) {
-        vec3 t = texture(sampler2D(materialNormal, MATERIAL_SAMPLER), uv).xyz * 2.0 - 1.0;
+        vec3 t = materialUnpackNormal(texture(sampler2D(materialNormal, MATERIAL_SAMPLER), uv));
         t.xy *= material.factors.x;
         t.y *= material.factors.y;
         N = normalize(materialFrame(N, P, uv) * t);
@@ -87,6 +177,118 @@ void main() {
         roughness *= orm.g;
         metal = orm.b * material.factors.w;
     }
+    mat3 toWorld = mat3(materialToWorldX, materialToWorldY, materialToWorldZ);
+    // Detail maps: tiled in world space along the three axes, weighted by the
+    // surface's own facing, bent over the normal above (whiteout blend), on
+    // the host's repeating sampler (stage 7).
+    vec3 splatView = vec3(0.25);    // the weights view; grey: single detail
+#ifdef WARVK_MATERIAL_SPLAT
+    // Layered: up to four sets by the mask's weights, taken relative to the
+    // sum of all four channels; a channel without a set is no detail there.
+    if (material.view.y > 0.5 || material.view.z > 0.5 || material.colour.x > 0.5) {
+        vec4 mask = texture(sampler2D(materialMask, MATERIAL_SAMPLER), uv);
+        float total = mask.r + mask.g + mask.b + mask.a;
+        vec4 k = total > 1e-4 ? mask / total : vec4(0.0);
+        // A channel without a set, or one too faint to show, is left out.
+        k *= step(vec4(1e-8), material.splatRepeat) * step(vec4(0.002), k);
+        splatView = vec3(dot(k, material.splatViewR), dot(k, material.splatViewG), dot(k, material.splatViewB));
+        vec3 g = normalize(toWorld * geometric);
+        vec3 w = pow(abs(g), vec3(4.0));
+        w /= max(w.x + w.y + w.z, 1e-5);
+        // Axes under 2 % are left out, the others share their weight.
+        w = max(w - 0.02, 0.0);
+        w /= max(w.x + w.y + w.z, 1e-5);
+        vec3 dPx = dFdx(materialWorld), dPy = dFdy(materialWorld);
+        float rest = max(1.0 - (k.r + k.g + k.b + k.a), 0.0);
+        MaterialSplat s;
+        s.nX = s.nY = s.nZ = vec3(0.0, 0.0, rest);
+        s.orm = vec2(rest);
+        s.bright = rest;
+        vec2 ormMean0 = vec2(material.splatOrmR.r, material.splatOrmG.r);
+        if (k.r > 0.0)
+            materialSplatSet(s, k.r, material.splatRepeat.r, material.splatMaps.r, ormMean0, material.splatBright.r,
+                             materialDetailNormal, materialDetailOrm, materialDetailColour, w, materialWorld, dPx, dPy);
+        if (k.g > 0.0)
+            materialSplatSet(s, k.g, material.splatRepeat.g, material.splatMaps.g,
+                             vec2(material.splatOrmR.g, material.splatOrmG.g), material.splatBright.g,
+                             materialDetailNormalG, materialDetailOrmG, materialDetailColourG, w, materialWorld, dPx, dPy);
+        if (k.b > 0.0)
+            materialSplatSet(s, k.b, material.splatRepeat.b, material.splatMaps.b,
+                             vec2(material.splatOrmR.b, material.splatOrmG.b), material.splatBright.b,
+                             materialDetailNormalB, materialDetailOrmB, materialDetailColourB, w, materialWorld, dPx, dPy);
+        if (k.a > 0.0)
+            materialSplatSet(s, k.a, material.splatRepeat.a, material.splatMaps.a,
+                             vec2(material.splatOrmR.a, material.splatOrmG.a), material.splatBright.a,
+                             materialDetailNormalA, materialDetailOrmA, materialDetailColourA, w, materialWorld, dPx, dPy);
+        float strength = material.detail.y;
+        if (material.view.y > 0.5) {
+            vec3 Nw = normalize(toWorld * N);
+            vec3 tX = s.nX, tY = s.nY, tZ = s.nZ;
+            tX.xy *= strength; tY.xy *= strength; tZ.xy *= strength;
+            tX = vec3(tX.xy + Nw.zy, abs(tX.z) * Nw.x);
+            tY = vec3(tY.xy + Nw.xz, abs(tY.z) * Nw.y);
+            tZ = vec3(tZ.xy + Nw.xy, abs(tZ.z) * Nw.z);
+            Nw = normalize(tX.zyx * w.x + tY.xzy * w.y + tZ.xyz * w.z);
+            N = normalize(transpose(toWorld) * Nw);
+        }
+        float sc = clamp(strength, 0.0, 1.0);
+        if (material.view.z > 0.5) {
+            occlusion *= mix(1.0, clamp(s.orm.x, 0.0, 1.25), sc);
+            roughness *= mix(1.0, s.orm.y, sc);
+        }
+        if (material.colour.x > 0.5) {
+            float r = s.bright;
+            r = r > 1.0 ? 1.0 + (r - 1.0) / r : r;
+            base.rgb *= mix(1.0, r, sc);
+        }
+    }
+#else
+    if (material.view.y > 0.5 || material.view.z > 0.5 || material.colour.x > 0.5) {
+#define DETAIL_SAMPLER sampler_heap[loadSamplerHeapIndex(7u)]
+        vec3 g = normalize(toWorld * geometric);
+        vec3 w = pow(abs(g), vec3(4.0));
+        w /= max(w.x + w.y + w.z, 1e-5);
+        vec3 p = materialWorld * material.detail.x;
+        vec2 uvX = p.zy, uvY = p.xz, uvZ = p.xy;
+        float strength = material.detail.y;
+        if (material.view.y > 0.5) {
+            vec3 Nw = normalize(toWorld * N);
+            vec3 tX = materialUnpackNormal(texture(sampler2D(materialDetailNormal, DETAIL_SAMPLER), uvX));
+            vec3 tY = materialUnpackNormal(texture(sampler2D(materialDetailNormal, DETAIL_SAMPLER), uvY));
+            vec3 tZ = materialUnpackNormal(texture(sampler2D(materialDetailNormal, DETAIL_SAMPLER), uvZ));
+            tX.xy *= strength; tY.xy *= strength; tZ.xy *= strength;
+            tX = vec3(tX.xy + Nw.zy, abs(tX.z) * Nw.x);
+            tY = vec3(tY.xy + Nw.xz, abs(tY.z) * Nw.y);
+            tZ = vec3(tZ.xy + Nw.xy, abs(tZ.z) * Nw.z);
+            Nw = normalize(tX.zyx * w.x + tY.xzy * w.y + tZ.xyz * w.z);
+            N = normalize(transpose(toWorld) * Nw);
+        }
+        if (material.view.z > 0.5) {
+            vec2 o = texture(sampler2D(materialDetailOrm, DETAIL_SAMPLER), uvX).rg * w.x
+                   + texture(sampler2D(materialDetailOrm, DETAIL_SAMPLER), uvY).rg * w.y
+                   + texture(sampler2D(materialDetailOrm, DETAIL_SAMPLER), uvZ).rg * w.z;
+            // The map's variation around its own mean (any glTF ORM map works).
+            float s = clamp(strength, 0.0, 1.0);
+            occlusion *= mix(1.0, clamp(o.r / material.detail.z, 0.0, 1.25), s);
+            roughness *= mix(1.0, o.g / material.detail.w, s);
+        }
+        if (material.colour.x > 0.5) {
+            // The colour map's brightness around its own mean scales the game's colour.
+            // Brighter texels roll off (1.5 at twice the mean): photographed gravel
+            // has white pebbles that would otherwise blow the game's colour out.
+            float b = texture(sampler2D(materialDetailColour, DETAIL_SAMPLER), uvX).r * w.x
+                    + texture(sampler2D(materialDetailColour, DETAIL_SAMPLER), uvY).r * w.y
+                    + texture(sampler2D(materialDetailColour, DETAIL_SAMPLER), uvZ).r * w.z;
+            float r = b / material.colour.y;
+            r = r > 1.0 ? 1.0 + (r - 1.0) / r : r;
+            base.rgb *= mix(1.0, r, clamp(strength, 0.0, 1.0));
+        }
+    }
+#endif
+    // Sky above, ground below: the ambient follows how much more (or less)
+    // the mapped normal faces the sky than the surface itself. A flat map
+    // keeps the game's ambient exactly.
+    float hemi = clamp(1.0 + 0.5 * material.view.w * ((toWorld * N).z - (toWorld * geometric).z), 0.0, 2.0);
     roughness = clamp(roughness, 0.045, 1.0);
     metal = clamp(metal, 0.0, 1.0);
 
@@ -101,7 +303,7 @@ void main() {
     vec3 F0 = mix(vec3(0.04), base.rgb, metal);
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(V, H), 0.0, 1.0), 5.0);
     // The game's light sum with the pixel's normal, clamped as the game clamps it.
-    vec3 diffuse = clamp(materialAmbient.rgb * occlusion + materialSun.rgb * NoL * (1.0 - metal), 0.0, 1.0);
+    vec3 diffuse = clamp(materialAmbient.rgb * occlusion * hemi + materialSun.rgb * NoL * (1.0 - metal), 0.0, 1.0);
     vec3 highlight = MaterialPi * D * Vis * F * NoL * materialSun.rgb * material.more.y;
     vec2 env = materialEnvironment(roughness, NoV);
     vec3 sky = materialAmbient.rgb * occlusion * (F0 * env.x + env.y) * material.more.y;
@@ -113,6 +315,7 @@ void main() {
     else if (view == 3) color = vec3(metal);
     else if (view == 4) color = vec3(occlusion);
     else if (view == 5) color = base.rgb;
+    else if (view == 6) color = splatView;
 
     out_Color0 = calculateFog(gl_FragCoord, vec4(color, base.a));
     alphaTest();

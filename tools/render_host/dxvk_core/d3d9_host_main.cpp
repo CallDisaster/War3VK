@@ -485,7 +485,7 @@ struct Session {
   // Keep the checked identity at its wire index for both executors. A batch
   // is preflighted as a whole even when its recording switches pipelines.
   std::array<d9::scene::ShadowCaster, GPU::MaxDrawBatch> annotatedCasters{};
-  uint32_t casterMask = 0, gameSkyMask = 0, materialMask = 0;
+  uint32_t casterMask = 0, gameSkyMask = 0, materialMask = 0, hiddenGroundMask = 0;
   std::array<uint64_t, GPU::MaxDrawBatch> materialTags{};
   bool inspectAnnotations(uint32_t& waterMask) {
     static_assert(GPU::MaxDrawBatch <= 32 && GPU::MaxFixedDrawBatch <= GPU::MaxDrawBatch);
@@ -503,6 +503,9 @@ struct Session {
         materialMask|=1u<<index;
         materialTags[index]=(uint64_t(materialGeneration)<<32)|materialIndex;
       }
+      if (schema==uint16_t(d9::AnnotationSchema::DrawTag) && sceneTracker.active
+          && dxvk::war3::materials::MatchesHiddenGround(schema,data,bytes))
+        hiddenGroundMask|=1u<<index;
       if(const auto kind=d9::ContentKindOf(schema))bound=bound&&content.index.bound(d9::DecodeContentRef(data),kind);
       if ((inspectWater || actorOnly) && schema == uint32_t(d9::AnnotationSchema::ShadowCaster) &&
           d9::scene::DecodeShadowCaster(data, bytes, annotatedCasters[index])) {
@@ -591,6 +594,7 @@ struct Session {
       ||(refs[1].id?(!ib||!ib->initializedPrefix):refs[1].generation!=0))return false;
     state=command.state;
     state.gameSkybox=(gameSkyMask & (1u<<index))!=0;
+    state.hiddenGround=(hiddenGroundMask & (1u<<index))!=0;
     state.surfaceMaterial=(materialMask & (1u<<index))?materialTags[index]:0;
     state.filmActorHandle=(casterMask & (1u<<index))?annotatedCasters[index].objectHandle:0;
     state.vertexBuffer=vb->slot;state.indexBuffer=ib?ib->slot:0;
@@ -633,6 +637,7 @@ struct Session {
     gameSkyMask = 0;
     casterMask = 0;
     materialMask = 0;
+    hiddenGroundMask = 0;
     if(annotated&&!inspectAnnotations(waterMask)){++content.refusedRefs;return D3DERR_INVALIDCALL;}
     // Keep the actual dispatcher safe for direct CPU tests as well as decoded
     // wire packets. No malformed identity or payload reaches a backend call.

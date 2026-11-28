@@ -1,5 +1,6 @@
 #include "war3_japi_v1.h"
 #include "../game/war3_far_doodads.h"
+#include "../game/war3_ground_hidden.h"
 #include "war3_managed_object_reset.h"
 #include "war3_module_loader.h"
 #include "../render/war3_weather_runtime.h"
@@ -207,6 +208,7 @@ enum class CommandId : uint16_t {
   StatsFramesPerSecond,
   StatsFrameTimeMilliseconds,
   StatsDrawCallCount,
+  TerrainSetHidden,
 };
 
 struct CommandSpec {
@@ -218,7 +220,7 @@ struct CommandSpec {
   bool backendRequired;
 };
 
-constexpr std::array<CommandSpec, 124> kCommands = {{
+constexpr std::array<CommandSpec, 125> kCommands = {{
     {CommandId::SystemVersion, "system.version", Carrier::LocalizedString, "", 0u, false},
     {CommandId::SystemProtocolVersion, "system.protocolVersion", Carrier::Hotkey, "", 0u, false},
     {CommandId::SystemLastErrorCode, "system.lastErrorCode", Carrier::Hotkey, "", 0u, false},
@@ -227,6 +229,7 @@ constexpr std::array<CommandSpec, 124> kCommands = {{
     {CommandId::SystemFeatureFlags, "system.featureFlags", Carrier::Hotkey, "", 0u, false},
     {CommandId::SystemRuntimeReady, "system.runtimeReady", Carrier::Hotkey, "", 0u, false},
     {CommandId::DoodadFarTypes, "doodad.setFarTypes", Carrier::Preloader, "s", 0u, false},
+    {CommandId::TerrainSetHidden, "terrain.setHidden", Carrier::Preloader, "b", 0u, false},
     {CommandId::CameraSetLimits, "camera.setLimits", Carrier::Preloader, "rr", 0u, false},
     {CommandId::SunSetEnabled, "sun.setEnabled", Carrier::Preloader, "b", kFeatureSun, true},
     {CommandId::SunSetDirection, "sun.setDirection", Carrier::Preloader, "rrr", kFeatureSun, true},
@@ -2194,6 +2197,15 @@ Reply Dispatch(Carrier carrier, std::string_view payload) noexcept {
         return game::SetFarTypes(types) ? SuccessVoid() : BackendRejected();
 #endif
       }
+      case CommandId::TerrainSetHidden: {
+        // The map's meshes are its ground: the game's terrain keeps pathing only.
+#if defined(WARVK_JAPI_PROTOCOL_TEST)
+        return Failure(ErrorCode::BackendUnavailable);
+#else
+        game::SetGroundHidden(request.arguments[0].boolean);
+        return SuccessVoid();
+#endif
+      }
       case CommandId::CameraSetLimits: {
         const float farZ=request.arguments[0].real, nearZ=request.arguments[1].real;
         if (!(farZ>=10000.f && farZ<=400000.f && nearZ>=1.f && nearZ<=100.f))
@@ -2453,6 +2465,7 @@ void ResetWeatherAuthorState() noexcept {
 #if !defined(WARVK_JAPI_PROTOCOL_TEST)
   tools::livelink::mapReset();
   game::ResetFarTypes();
+  game::ResetGroundHidden();
   game::RestoreCameraLimits();
 #endif
   {
@@ -2473,6 +2486,7 @@ void ResetAuthorState() noexcept {
   game::ResetUnitWalkAuthorState();
   tools::livelink::mapReset();
   game::ResetFarTypes();
+  game::ResetGroundHidden();
   game::RestoreCameraLimits();
 #endif
   // Swap existing nodes out instead of allocating a duplicate vector while

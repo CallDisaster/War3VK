@@ -6,6 +6,8 @@
 
 #include "war3_player_settings.h"
 #include "../effects/war3_game_sky.h"
+#include "../effects/war3_surface_materials.h"
+#include "../game/war3_ground_hidden.h"
 #include "war3_proxy_casters.h"
 #include "war3_proxy_diag.h"
 #include "war3_proxy_materials.h"
@@ -28,6 +30,7 @@
 #include "../../d3d9_war3_scene.h"
 #include "../../war3_shader_api.h"
 #include "../../../util/log/log.h"
+#include "../../../util/util_env.h"
 #include "../../../util/util_string.h"
 
 #include <algorithm>
@@ -827,6 +830,45 @@ static void WorldDrawLighting(IDirect3DDevice9* device) {
   EmissiveOnlyDraw(device);
 }
 
+// A game terrain draw the map hides with terrain.setHidden: the ground tiles
+// (stage 1) and the game's second pass over the same tiles (stage 2, one draw
+// per tile draw). Left on its own, stage 2 darkens the map's border cells to
+// near black, and over the map's meshes those show as dark lines (Budd Lake,
+// 11-28). WARVK_HIDDEN_GROUND_STAGES=1,4,... names the terrain stages to hide
+// instead (a diagnostic; stage 10, the map's doodads, never). While the
+// ground is hidden the log gets a count of the terrain-scope draws by stage,
+// twice, so the stage of anything left over can be read off.
+static bool HiddenGroundStage() {
+  static const uint32_t stages = [] {
+    const std::string text = env::getEnvVar("WARVK_HIDDEN_GROUND_STAGES");
+    if (text.empty()) return (1u << 1) | (1u << 2);
+    uint32_t mask = 0;
+    for (const auto& item : str::split(text, ","))
+      if (const int s = std::atoi(std::string(item).c_str()); s > 0 && s < 32 && s != 10) mask |= 1u << s;
+    Logger::info(str::format("WarVK proxy mode: hidden ground stages mask ", mask));
+    return mask;
+  }();
+  const auto category = War3RenderState::GetStageCategory();
+  const int stage = War3RenderState::GetStage();
+  static std::array<uint64_t, 34> census{};
+  static uint64_t total = 0;
+  static int reports = 0;
+  if (reports < 2 && category != War3RenderState::StageCategory::UI) {
+    const bool terrainScope = category == War3RenderState::StageCategory::Terrain || War3RenderState::IsTerrainRendering();
+    if (terrainScope) {
+      ++census[size_t(std::clamp(stage, -1, 32) + 1)];
+      if (++total == (reports ? 2000000u : 200000u)) {
+        std::string line;
+        for (size_t i = 0; i < census.size(); ++i)
+          if (census[i]) line += str::format(" s", int(i) - 1, "=", census[i]);
+        Logger::info(str::format("WarVK proxy mode: terrain-scope draws by stage while the ground is hidden:", line));
+        ++reports;
+      }
+    }
+  }
+  return category == War3RenderState::StageCategory::Terrain && stage > 0 && stage < 32 && ((stages >> stage) & 1u);
+}
+
 void FrameDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   if (!g.connected)
     return;
@@ -842,6 +884,20 @@ void FrameDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
         (War3RenderState::IsSkyboxPhase() ||
          (War3RenderState::GetStage()<0 && War3RenderState::GetCurrentBatchTag()==War3BatchTag::Skybox))) {
       skyTagged = Sent(AnnotateNextDraw(gamesky::DrawTagSchema,gamesky::SkyboxTag.data(),sizeof(gamesky::SkyboxTag)), "Skybox DrawTag");
+    }
+    // The map hides the game's ground (terrain.setHidden): its meshes are the
+    // ground. The draw is tagged for the host to skip, and sends no caster
+    // record, so the hidden terrain shades nothing below it.
+    if (!skyTagged && game::GroundHidden() && !War3RenderState::IsWaterRendering() && HiddenGroundStage()) {
+      if (Sending()) {
+        const auto tag = materials::HiddenGroundTag();
+        static uint64_t hidden = 0;
+        if (Sent(AnnotateNextDraw(materials::DrawTagSchema, tag.data(), sizeof(tag)), "Hidden ground DrawTag") &&
+            ++hidden == 1u)
+          Logger::info("WarVK proxy mode: the map hides the game's ground (terrain.setHidden)");
+      }
+      ++g.draws;
+      return;
     }
     // A type the map gave a surface material: its tag goes with it. A draw's
     // records go in ascending schema order (the front refuses any other), so

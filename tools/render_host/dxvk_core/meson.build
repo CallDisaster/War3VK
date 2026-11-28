@@ -110,6 +110,12 @@ foreach stage : [['vert', 'war3_surface_material_vert'], ['frag', 'war3_surface_
   material_stages += [configure_file(input: material_templates[material_stages.length()],
     output: stage[1] + '.' + stage[0], configuration: {'FIXED_FUNCTION': ff_stage})]
 endforeach
+# The same fragment stage with layered detail (a mask over up to four detail
+# sets), a shader of its own so the single-detail one keeps its registers.
+material_splat_header = custom_target('host-surface-material-splat',
+  input: material_stages[1], output: 'war3_surface_material_splat.h', depfile: 'war3_surface_material_splat.h.d',
+  command: [glsl_compiler, '--quiet', '--target-env', 'vulkan1.3', '--vn', 'war3_surface_material_splat',
+    '--depfile', '@DEPFILE@', '-DWARVK_MATERIAL_SPLAT=1', '-I' + ff_shader_dir, '@INPUT@', '-o', '@OUTPUT@'])
 cinema_shader_dir = meson.project_source_root() / 'subprojects/war3fx/shaders'
 water_cinema_header = custom_target('host-cinematic-water',
   input: water_stages[1], output: 'war3_cinematic_water.h', depfile: 'war3_cinematic_water.h.d',
@@ -243,7 +249,7 @@ render_host_d3d9 = executable('warvk-d3d9-host-dev',
   files('nextgen/gltf_scene_pass.cpp','nextgen/scene_assets.cpp'),
   files('rt/film_timers.cpp','rt/geometry_observer.cpp','rt/world_locations.cpp','rt/blocker_witness.cpp','rt/scene_fixture.cpp','rt/game_sky_fixture.cpp'),
   ff_key_stock_headers, ff_key_skin_header, render_host_executor_headers, water_glsl.process(water_stages),
-  water_glsl.process(material_stages),
+  water_glsl.process(material_stages), material_splat_header,
   files('../../../src/d3d9/war3/effects/war3_snow_executor.cpp',
         '../../../src/d3d9/war3/effects/war3_ssao_executor.cpp',
         '../../../src/d3d9/war3/effects/war3_aa_executor.cpp',

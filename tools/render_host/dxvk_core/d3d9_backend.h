@@ -76,6 +76,8 @@ public:
     // Host-only annotation. The frozen draw packet never serializes this member.
     uint32_t filmActorHandle=0;
     bool gameSkybox=false;
+    // The map hides the game's ground (war3_surface_materials.h): not drawn.
+    bool hiddenGround=false;
     // The map's surface material for this draw: generation << 32 | index
     // (war3_surface_materials.h); 0 for none.
     uint64_t surfaceMaterial=0;

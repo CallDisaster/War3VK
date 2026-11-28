@@ -412,6 +412,10 @@ int main() {
       ErrorCode::BackendUnavailable, "valid far type list");
   Check(Dispatch(Carrier::Preloader, "warvk:v1;doodad.setFarTypes;s:L04V,L0").error ==
       ErrorCode::InvalidArgumentType, "partial rawcode");
+  Check(Dispatch(Carrier::Preloader, "warvk:v1;terrain.setHidden;b:1").error ==
+      ErrorCode::BackendUnavailable, "hidden ground accepted without renderer");
+  Check(Dispatch(Carrier::Preloader, "warvk:v1;terrain.setHidden;s:yes").error != ErrorCode::None,
+      "hidden ground needs a boolean");
   Check(Dispatch(Carrier::Preloader, "warvk:v1;camera.setLimits;r:300000;r:4").error ==
       ErrorCode::BackendUnavailable, "map init camera command accepted without renderer");
   Check(Dispatch(Carrier::Preloader, "warvk:v1;camera.setLimits;r:400001;r:4").error ==

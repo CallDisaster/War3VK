@@ -2298,10 +2298,22 @@ D3D9Backend::PreparedDraw D3D9Backend::prepareDraw(const DrawState& state,const 
   return result;
 }
 
+// A map type marked `shader = water` (a lake mesh) draws as WarVK's water.
+template<class O>
+static bool MaterialWater(O& owner, const D3D9Backend::DrawState& state, const d9::FixedFunctionState* fixed) {
+  if (!state.surfaceMaterial || !fixed || state.vertexShader || state.pixelShader)
+    return false;
+  if (!owner.materials) owner.materials = std::make_unique<SurfaceMaterials>();
+  // Counted even while WarVK's water is off (the materials report shows it).
+  return owner.materials->water(owner.device, owner.windowProcessId, state.surfaceMaterial) &&
+         owner.water && owner.water->enabled();
+}
+
 void D3D9Backend::recordCinematicDraw(const DrawState& state, const PreparedDraw& prepared,
     uint32_t constantSlot, bool batched, const DrawState* previous,const d9::FixedFunctionState* fixed, bool waterDraw) {
   Owner& owner = *m_owner;
   auto& cinema = *owner.cinema;
+  waterDraw = waterDraw || MaterialWater(owner, state, fixed);
   if (cinema.afterUiBoundary && cinema.config.current.hideUi) return;
   std::optional<DrawState> fullViewportState;
   const DrawState* activeState = &state;
@@ -2399,6 +2411,13 @@ void D3D9Backend::observeDraw(const DrawState& state,const PreparedDraw& prepare
 void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepared,
     uint32_t constantSlot, bool batched, const DrawState* previous,const d9::FixedFunctionState* fixed, bool waterDraw, CameraWinding winding) {
   Owner& owner = *m_owner;
+  // The map hides the game's ground: its meshes are the ground.
+  if (state.hiddenGround) {
+    if (!owner.materials) owner.materials = std::make_unique<SurfaceMaterials>();
+    owner.materials->skippedGround();
+    return;
+  }
+  if (previous && previous->hiddenGround) previous=nullptr;
   if (owner.gameSky) {
     if (state.gameSkybox) { owner.gameSky->skippedDraw(); return; }
     if (previous && previous->gameSkybox) previous=nullptr;
@@ -2490,7 +2509,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     owner.context->bindShader<VK_SHADER_STAGE_VERTEX_BIT>(vs?Rc<DxvkShader>(vs->object):owner.fixedVertexShader->GetShader());
     owner.context->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(ps?Rc<DxvkShader>(ps->object):owner.fixedPixelShader->GetShader());
   };
-  waterDraw = waterDraw && owner.water && owner.water->enabled();
+  waterDraw = (waterDraw && owner.water && owner.water->enabled()) || MaterialWater(owner, state, fixed);
   // A map's surface material: a lit fixed-function draw of untransformed,
   // unblended vertices keeps every state and swaps its two stages.
   bool materialDraw = false;
@@ -2522,6 +2541,9 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
       owner.context->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT,PixelSamplerSlot+i,
         texture?Rc<DxvkImageView>(srgb&&texture->srgbView!=nullptr?texture->srgbView:texture->view):Rc<DxvkImageView>());
     }
+    // A material's detail maps repeat in world space: their own sampler on stage 7.
+    if (materialDraw)
+      owner.materials->bindSamplers(owner.device, owner.context, PixelSamplerSlot + d9::PixelTextureStages - 1);
   }
   owner.context->bindVertexBuffer(0, DxvkBufferSlice(vb.object, state.streamOffset, vb.size - state.streamOffset), state.stride);
   if(state.indexBuffer)owner.context->bindIndexBuffer(DxvkBufferSlice(owner.at(owner.buffers,state.indexBuffer).object), VK_INDEX_TYPE_UINT16);
@@ -2637,7 +2659,9 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     bindGameShaders();
   }
   if(owner.cinema && owner.cinema->gltf.direct)eraseCoverage(prepared.depth,prepared.blend);
+  if (materialDraw) owner.materials->beginTiming(owner.device, owner.commands, owner.lastSerial + 1);
   drawGeometry();
+  if (materialDraw) owner.materials->endTiming(owner.commands);
 }
 
 void D3D9Backend::draw(const DrawState& state, CasterIndexSpan* span) {
@@ -2714,7 +2738,7 @@ void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunction
     else
       recordBatch([this](auto&&... args){recordDraw(args...);});
     if (m_geometry && m_geometry->inWorld())
-      for (uint32_t i=0;i<count;++i) observeDraw(states[i],prepared[i],&fixed[i],i==0);
+      for (uint32_t i=0;i<count;++i) if (!states[i].hiddenGround) observeDraw(states[i],prepared[i],&fixed[i],i==0);
   } catch(const ProfileRejected&) {throw;}
   catch(...) {quarantine();throw;}
 }
@@ -2783,7 +2807,7 @@ void D3D9Backend::drawBatch(const DrawState* states, uint32_t count, CasterIndex
     else
       recordBatch([this](auto&&... args){recordDraw(args...);});
     if (m_geometry && m_geometry->inWorld())
-      for (uint32_t i=0;i<count;++i) observeDraw(states[i],prepared[i],nullptr,i==0);
+      for (uint32_t i=0;i<count;++i) if (!states[i].hiddenGround) observeDraw(states[i],prepared[i],nullptr,i==0);
   } catch (const ProfileRejected&) { throw; }
     catch (...) { quarantine(); throw; }
 }
@@ -2959,6 +2983,7 @@ void D3D9Backend::beginWaterScene(const fx::scene::ShadowPacket& shadow) {
   }
   if (!owner.water) owner.water.emplace();
   owner.water->beginScene(owner.device, owner.windowProcessId, m_stats.gpuCompleted, m_stats.water);
+  if (owner.materials) owner.materials->beginFrame(owner.device, m_stats.gpuCompleted);
 }
 
 bool D3D9Backend::filmActorOnly() const {

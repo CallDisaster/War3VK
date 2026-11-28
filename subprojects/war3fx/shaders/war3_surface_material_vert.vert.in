@@ -8,10 +8,22 @@ layout(location = 12) out vec4 materialView;     // view position; w: sun direct
 layout(location = 13) out vec4 materialDiffuse;  // the material's unlit diffuse colour and alpha
 layout(location = 14) out vec4 materialAmbient;  // emissive + ambient + other lights; w: sun y
 layout(location = 15) out vec4 materialSun;      // the sun's colour; w: sun z
+// World space for the detail maps: the position, and view-to-world rotation
+// columns (InverseView is transpose(inverse(view)), so M * v takes a view
+// vector to the world).
+layout(location = 16) out vec3 materialWorld;
+layout(location = 17) flat out vec3 materialToWorldX;
+layout(location = 18) flat out vec3 materialToWorldY;
+layout(location = 19) flat out vec3 materialToWorldZ;
 
 void main() {
     gameFixedFunction();
     vec3 view = (in_Position0 * data.WorldView).xyz;
+    materialWorld = (data.InverseView * vec4(view, 1.0)).xyz;
+    mat3 toWorld = mat3(data.InverseView);
+    materialToWorldX = toWorld[0];
+    materialToWorldY = toWorld[1];
+    materialToWorldZ = toWorld[2];
     vec3 normal = mat3(data.NormalMatrix) * in_Normal0.xyz;
     if (any(notEqual(normal, vec3(0.0))))
         normal = normalize(normal);

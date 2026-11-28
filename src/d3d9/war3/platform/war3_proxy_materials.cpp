@@ -39,8 +39,9 @@ struct State {
   bool looked = false;   // the current map's table was looked for
   std::unordered_map<uint32_t, uint32_t> byRawcode; // object type -> material index
   std::unordered_multimap<uint64_t, Spot> byPlace;  // the map's doodads of those types, by whole units
+  std::unordered_multimap<uint64_t, Spot> waterPlace; // those of water types (`shader = water`)
   MaterialsStatus status;
-  uint32_t loggedTags = 0;
+  uint32_t loggedTags = 0, loggedWater = 0;
 } m;
 
 uint64_t PlaceKey(long x, long y) {
@@ -48,9 +49,9 @@ uint64_t PlaceKey(long x, long y) {
 }
 
 // The listed doodad placed where the draw's world matrix puts the model.
-const Spot* SpotOfDraw(IDirect3DDevice9* device) {
+const Spot* SpotOfDraw(IDirect3DDevice9* device, const std::unordered_multimap<uint64_t, Spot>& places = m.byPlace) {
   D3DMATRIX world = {};
-  if (m.byPlace.empty() || FAILED(device->GetTransform(D3DTS_WORLD, &world)))
+  if (places.empty() || FAILED(device->GetTransform(D3DTS_WORLD, &world)))
     return nullptr;
   const float x = world._41, y = world._42, z = world._43;
   if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || std::fabs(x) > 1.0e6f || std::fabs(y) > 1.0e6f)
@@ -59,7 +60,7 @@ const Spot* SpotOfDraw(IDirect3DDevice9* device) {
   const Spot* best = nullptr;
   for (long dx = -1; dx <= 1; ++dx)
     for (long dy = -1; dy <= 1; ++dy) {
-      const auto range = m.byPlace.equal_range(PlaceKey(cx + dx, cy + dy));
+      const auto range = places.equal_range(PlaceKey(cx + dx, cy + dy));
       for (auto it = range.first; it != range.second; ++it) {
         const Spot& s = it->second;
         if (std::fabs(s.x - x) > 0.5f || std::fabs(s.y - y) > 0.5f) continue;
@@ -95,9 +96,10 @@ std::string Extension(const std::string& archivePath) {
 // The table of the map just started: images out of the map, manifest last.
 void Load() {
   m.looked = true;
-  m.loggedTags = 0;
+  m.loggedTags = m.loggedWater = 0;
   m.byRawcode.clear();
   m.byPlace.clear();
+  m.waterPlace.clear();
   m.status.materials = m.status.images = 0;
   ++m.status.generation;
   auto& files = FileManager::get();
@@ -105,7 +107,9 @@ void Load() {
   if (!files.isInitialized() || !files.readFile(mat::TablePath, table, false) || table.empty())
     return;
   std::vector<std::string> errors;
-  auto list = mat::ParseTable(std::string_view(reinterpret_cast<const char*>(table.data()), table.size()), &errors);
+  std::vector<mat::DetailSet> detailSets;
+  auto list = mat::ParseTable(std::string_view(reinterpret_cast<const char*>(table.data()), table.size()), &errors,
+                              &detailSets);
   for (size_t i = 0; i < errors.size() && i < 8; ++i)
     Logger::warn(str::format("WarVK materials: ", mat::TablePath, " ", errors[i]));
   if (list.empty())
@@ -152,15 +156,69 @@ void Load() {
     copied.emplace(std::move(key), file);
     return file;
   };
+  // Layered detail: a set is copied when a material first uses it.
+  struct CopiedSet { std::string normal, orm, albedo; float scale; };
+  std::vector<CopiedSet> setFiles;                       // by manifest set
+  std::vector<int32_t> setOf(detailSets.size(), -2);     // table set -> manifest set; -1 none, -2 not yet
+  std::string setLines, splatLines;
+  const auto useSet = [&](int32_t s) -> int32_t {
+    if (s < 0 || size_t(s) >= detailSets.size()) return -1;
+    if (setOf[s] != -2) return setOf[s];
+    const auto& d = detailSets[s];
+    CopiedSet c{copy(d.normal), copy(d.orm), copy(d.albedo), d.scale};
+    if (c.normal.empty() && c.orm.empty() && c.albedo.empty()) return setOf[s] = -1;
+    setOf[s] = int32_t(setFiles.size());
+    setLines += mat::DetailSetLine(uint32_t(setFiles.size()), c.normal, c.orm, c.albedo, c.scale);
+    setFiles.push_back(std::move(c));
+    return setOf[s];
+  };
   std::string manifest;
   std::vector<std::pair<uint32_t, uint32_t>> types;
+  std::vector<uint32_t> waterCodes;
+  uint32_t layered = 0;
   for (const auto& material : list) {
+    // Detail maps shared by several types are copied once (copy() remembers).
     const std::string normal = copy(material.normal), orm = copy(material.orm);
-    if (normal.empty() && orm.empty()) continue;
+    std::string detailNormal, detailOrm, detailAlbedo, mask;
+    mat::Params params = material.params;
+    mat::SplatSets sets = {-1, -1, -1, -1};
+    int32_t first = -1, named = 0;
+    if (material.layered()) {
+      for (uint32_t c = 0; c < mat::SplatLayers; ++c) {
+        sets[c] = useSet(material.sets[c]);
+        if (sets[c] >= 0 && first < 0) first = sets[c];
+        named += sets[c] >= 0 ? 1 : 0;
+      }
+      if (named && !material.mask.empty()) mask = copy(material.mask);
+      // The material line carries the first set: what a host without layered
+      // detail shows, and the whole detail when there is no mask.
+      if (first >= 0) {
+        const auto& f = setFiles[size_t(first)];
+        detailNormal = f.normal;
+        detailOrm = f.orm;
+        detailAlbedo = f.albedo;
+        params.detailScale = f.scale;
+      }
+    } else {
+      detailNormal = copy(material.detailNormal);
+      detailOrm = copy(material.detailOrm);
+      detailAlbedo = copy(material.detailAlbedo);
+    }
+    if (normal.empty() && orm.empty() && detailNormal.empty() && detailOrm.empty() && detailAlbedo.empty() &&
+        !material.params.water)
+      continue;
     const uint32_t index = uint32_t(types.size());
-    manifest += mat::ManifestLine(index, normal, orm, material.params);
+    manifest += mat::ManifestLine(index, normal, orm, detailNormal, detailOrm, detailAlbedo, params);
+    if (!mask.empty()) {
+      splatLines += mat::SplatLine(index, mask, sets);
+      ++layered;
+    } else if (named > 1) {
+      Logger::warn(str::format("WarVK materials: the mask of a layered type is missing; it shows its first detail set"));
+    }
     types.emplace_back(material.rawcode, index);
+    if (material.params.water) waterCodes.push_back(material.rawcode);
   }
+  manifest += setLines + splatLines;
   {
     std::ofstream out(folder / mat::ManifestName, std::ios::binary);
     out << manifest;
@@ -182,12 +240,17 @@ void Load() {
                               codes, placed))
       Logger::warn("WarVK materials: war3map.doo is not a doodad file this reads; placed doodads stay plain");
   }
-  for (const auto& p : placed)
-    m.byPlace.emplace(PlaceKey(std::lround(p.x), std::lround(p.y)),
-                      Spot{p.x, p.y, p.z, p.rawcode, m.byRawcode[p.rawcode]});
+  for (const auto& p : placed) {
+    const Spot spot{p.x, p.y, p.z, p.rawcode, m.byRawcode[p.rawcode]};
+    m.byPlace.emplace(PlaceKey(std::lround(p.x), std::lround(p.y)), spot);
+    if (std::find(waterCodes.begin(), waterCodes.end(), p.rawcode) != waterCodes.end())
+      m.waterPlace.emplace(PlaceKey(std::lround(p.x), std::lround(p.y)), spot);
+  }
   m.status.materials = uint32_t(types.size());
-  Logger::info(str::format("WarVK materials: ", m.status.materials, " object types, ", m.status.images,
-                           " images, ", m.byPlace.size(), " placed doodads, generation ", m.status.generation));
+  Logger::info(str::format("WarVK materials: ", m.status.materials, " object types (", layered, " layered, ",
+                           setFiles.size(), " detail sets), ", m.status.images,
+                           " images, ", m.byPlace.size(), " placed doodads, ", m.waterPlace.size(),
+                           " of water types, generation ", m.status.generation));
 }
 
 // The object type behind the draw, by the shadow casters' rule
@@ -225,10 +288,28 @@ HRESULT MaterialsDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts)
     Load();
   const int stage = War3RenderState::GetStage();
   const Category category = War3RenderState::GetStageCategory();
-  if (m.byRawcode.empty() || War3RenderState::CurrentLayer() == War3RenderLayer::UI)
+  if (m.byRawcode.empty() || War3RenderState::CurrentLayer() == War3RenderLayer::UI || category == Category::UI)
     return S_FALSE;
-  if (category != Category::Terrain && category != Category::WorldObject)
-    return S_FALSE;
+  if (category != Category::Terrain && category != Category::WorldObject) {
+    // A water type's mesh blends, so the game draws it in a later stage
+    // (translucent geosets): only its own placements are looked up there.
+    const Spot* lake = SpotOfDraw(device, m.waterPlace);
+    if (lake == nullptr)
+      return S_FALSE;
+    const auto tag = mat::Tag(m.status.generation, lake->material);
+    const HRESULT hr = AnnotateNextDraw(mat::DrawTagSchema, tag.data(), sizeof(tag));
+    if (SUCCEEDED(hr)) {
+      ++m.status.tagged;
+      if (m.loggedWater < 4u) {
+        ++m.loggedWater;
+        const uint32_t code = lake->rawcode;
+        char text[5] = {char(code >> 24), char(code >> 16), char(code >> 8), char(code), 0};
+        Logger::info(str::format("WarVK materials: tagged water ", text, " stage=", stage,
+                                 " category=", uint32_t(category), " material ", lake->material));
+      }
+    }
+    return hr;
+  }
   // The map's doodads are drawn inside the terrain's scope, at stage 10: they
   // are models, not ground (the casters' rule, war3_proxy_casters.cpp).
   const bool terrainDoodad = category == Category::Terrain && stage == 10;
@@ -252,6 +333,13 @@ HRESULT MaterialsDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts)
   const HRESULT hr = AnnotateNextDraw(mat::DrawTagSchema, tag.data(), sizeof(tag));
   if (SUCCEEDED(hr)) {
     ++m.status.tagged;
+    const bool water = m.loggedWater < 4u && m.waterPlace.size() &&
+        std::any_of(m.waterPlace.begin(), m.waterPlace.end(), [&](const auto& p) { return p.second.material == material; });
+    if (water) {
+      ++m.loggedWater;
+      Logger::info(str::format("WarVK materials: tagged water by type or place, stage=", stage,
+                               " category=", uint32_t(category), " material ", material));
+    }
     if (m.loggedTags < 6u) {
       ++m.loggedTags;
       char text[5] = {char(code >> 24), char(code >> 16), char(code >> 8), char(code), 0};

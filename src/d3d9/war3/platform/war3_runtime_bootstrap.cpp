@@ -25,6 +25,7 @@
 #include "../tools/war3_control_plane.h"
 #include "../game/war3_camera_limits.h"
 #include "../game/war3_far_doodads.h"
+#include "../game/war3_ground_hidden.h"
 #include "../war3.h"
 
 namespace dxvk::war3::platform {
@@ -124,6 +125,7 @@ void InitializeRuntimeCore(uintptr_t gameBase) {
 
 void ResetRuntimeCore() {
   game::ResetFarTypes();
+  game::ResetGroundHidden();
   game::RestoreCameraLimits();
   // This callback can run on the game/unload thread while the render thread is
   // still recording the old map.  Keep it strictly to map/JASS-owned CPU
