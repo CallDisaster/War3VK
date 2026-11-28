@@ -299,6 +299,7 @@ SurfaceMaterials::Batch Decode(fs::path folder) {
     std::string error;
     uint32_t index = SurfaceMaterials::NoImage;
     if (LoadImage(folder / file, image, error)) {
+      if (use == SurfaceMaterials::Use::Mask) mat::ClearOpaqueMaskAlpha(image.bgra.data(), image.bgra.size() / 4);
       index = uint32_t(batch.images.size());
       double red = 0.0, green = 0.0;
       if (use == SurfaceMaterials::Use::Albedo)

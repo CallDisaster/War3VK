@@ -118,6 +118,13 @@ int main() {
       CHECK(parsedSets[1].index == 1 && parsedSets[1].normal == "t4.png" && parsedSets[1].orm.empty());
     }
   }
+  // A mask without alpha weighs nothing in A; one with any alpha below 255 keeps it.
+  {
+    uint8_t rgb[8] = {10, 20, 30, 255, 40, 50, 60, 255};
+    CHECK(mat::ClearOpaqueMaskAlpha(rgb, 2) && rgb[3] == 0 && rgb[7] == 0 && rgb[0] == 10);
+    uint8_t rgba[8] = {10, 20, 30, 255, 40, 50, 60, 254};
+    CHECK(!mat::ClearOpaqueMaskAlpha(rgba, 2) && rgba[3] == 255 && rgba[7] == 254);
+  }
   // war3map.doo (version 8): a listed rock, an unlisted tree with a dropped-item set, a second rock.
   {
     std::string doo("W3do", 4);

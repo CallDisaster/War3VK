@@ -46,7 +46,8 @@
 //   [L053]
 //   mask = Sonne\Budd\Textures\bd_far00_mask.png  ; RGBA weights (linear 8 bit), in the model's
 //                         ; first texture coordinates; each texel's weights are taken relative to the
-//                         ; sum of all four, and a channel without a set stands for no detail there
+//                         ; sum of all four, and a channel without a set stands for no detail there;
+//                         ; a mask without alpha (or with alpha 255 everywhere) weighs nothing in A
 //   detailSets = budd_meadow, budd_slab, budd_talus, budd_joint ; the sets of R, G, B and A; '-' or
 //                         ; a shorter list leaves a channel without a set. One set needs no mask (it
 //                         ; covers the type); more need one.
@@ -152,6 +153,16 @@ struct Material {
   }
   bool used() const { return hasImages() || params.water; }
 };
+
+// A weight mask without an alpha channel (RGB, JPEG, 24-bit TGA: decoded with
+// alpha 255 everywhere) weighs nothing in A. Its alpha is cleared to zero;
+// true when it was (BGRA texels).
+inline bool ClearOpaqueMaskAlpha(uint8_t* bgra, size_t texels) {
+  for (size_t i = 0; i < texels; ++i)
+    if (bgra[4 * i + 3] != 255) return false;
+  for (size_t i = 0; i < texels; ++i) bgra[4 * i + 3] = 0;
+  return texels != 0;
+}
 
 inline bool DetailSetName(std::string_view s) {
   if (s.empty() || s.size() > 64) return false;
