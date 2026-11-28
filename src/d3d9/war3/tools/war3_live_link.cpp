@@ -216,8 +216,18 @@ Json camera(const Json& m) {
   const auto after=hooks::SnapshotJassCamera(nearZ!=0);
   if (!after.invoked) return issue(after.error);
   Json clipped=Json::array();
-  if (std::abs(x-after.targetX)>1) clipped.push_back("targetX");
-  if (std::abs(y-after.targetY)>1) clipped.push_back("targetY");
+  // The target getters still return the previous target until the game's next
+  // camera update (seen 11-29 as targetX/targetY "clamped" for an in-bounds
+  // (0,0)), so the target is checked against the map's camera bounds instead.
+  float minX=0, minY=0, maxX=0, maxY=0;
+  std::string boundsError;
+  if (hooks::GetJassCameraBounds(minX,minY,maxX,maxY,boundsError)) {
+    if (std::abs(x-std::clamp(x,minX,maxX))>1) clipped.push_back("targetX");
+    if (std::abs(y-std::clamp(y,minY,maxY))>1) clipped.push_back("targetY");
+  } else {
+    static bool logged=false;
+    if (!logged) { logged=true; war3dbg::Print("WarVK live link: camera bounds unavailable (%s); target clamping not reported\n",boundsError.c_str()); }
+  }
   if (std::abs(dist-after.targetDistance)>1) clipped.push_back("targetDistance");
   if (std::abs(farZ-after.farZ)>1) clipped.push_back("farZ");
   if (nearZ && std::abs(nearZ-after.nearZ)>.01f) clipped.push_back("nearZ");

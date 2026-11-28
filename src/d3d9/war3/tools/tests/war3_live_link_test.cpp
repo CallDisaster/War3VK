@@ -64,6 +64,9 @@ JassCameraApplyTestResult ApplyJassCamera(float x,float y,float dist,float angle
   actual.targetDistance=dist; actual.angleOfAttack=angle; actual.rotation=rot; actual.fieldOfView=fov;
   JassCameraApplyTestResult r; r.invoked=true; return r;
 }
+bool GetJassCameraBounds(float& minX,float& minY,float& maxX,float& maxY,std::string&) {
+  threadCheck(); minX=minY=-1.0e6f; maxX=maxY=1.0e6f; return true;
+}
 }
 }
 int main(int argc,char** argv) {

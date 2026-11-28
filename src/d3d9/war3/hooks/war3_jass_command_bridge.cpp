@@ -2229,6 +2229,37 @@ JassCameraSnapshotTestResult SnapshotJassCamera(bool includeNear) {
   return result;
 }
 
+bool GetJassCameraBounds(float &minX, float &minY, float &maxX, float &maxY,
+                         std::string &error) {
+  TryInstallJassCommandBridge("camera-bounds");
+  std::lock_guard<std::mutex> lock(s_internalTestNativeMutex);
+  static const char *const kNames[4] = {
+      "GetCameraBoundMinX", "GetCameraBoundMinY",
+      "GetCameraBoundMaxX", "GetCameraBoundMaxY"};
+  float values[4] = {};
+  for (uint32_t index = 0u; index < 4u; ++index) {
+    void *ptr = nullptr;
+    std::string signature;
+    if (!ResolveNativeStrict(kNames[index], "()R", 0u, ptr, signature, error))
+      return false;
+    values[index] = DecodeJassRealReturn(
+        reinterpret_cast<NativeRealVoidFn>(ptr)());
+    if (!std::isfinite(values[index])) {
+      error = std::string(kNames[index]) + " returned a non-finite value";
+      return false;
+    }
+  }
+  if (values[0] > values[2] || values[1] > values[3]) {
+    error = "camera bounds are empty";
+    return false;
+  }
+  minX = values[0];
+  minY = values[1];
+  maxX = values[2];
+  maxY = values[3];
+  return true;
+}
+
 JassCameraApplyTestResult ApplyJassCamera(
     float targetX, float targetY, float targetDistance, float angleOfAttack,
     float rotation, float fieldOfView, float farZ, float roll, float zOffset,

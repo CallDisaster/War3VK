@@ -248,6 +248,15 @@ inline JassCameraApplyTestResult ApplyJassCameraForTest(
   return ApplyJassCamera(targetX,targetY,targetDistance,angleOfAttack,rotation,fieldOfView,farZ,roll,zOffset,duration,quickPosition);
 }
 
+/**
+ * The map's camera bounds box (GetCameraBoundMin/MaxX/Y). SetCameraPosition
+ * keeps the camera target inside it, but the target getters report the new
+ * position only after the next camera update, so a clamp check right after
+ * ApplyJassCamera has to use these bounds instead of a snapshot.
+ */
+bool GetJassCameraBounds(float& minX, float& minY, float& maxX, float& maxY,
+                         std::string& error);
+
 /** Pan the local camera through the stock PanCameraToTimed native. */
 JassCameraPanTestResult PanJassCameraForTest(
     float targetX, float targetY, float duration);
