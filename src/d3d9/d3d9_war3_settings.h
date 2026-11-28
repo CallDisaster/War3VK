@@ -102,7 +102,10 @@ struct War3ShadowSettings {
   // be pushed far behind themselves and lose their contact with the ground.
   float casterBiasClamp = 0.001f;
 
-  bool pcssEnabled = false;
+  // On by default since 2026-11-28: the x64 host then draws a world-scale
+  // penumbra (1 degree light radius, d3d9_war3_shadow.cpp). The texel fields
+  // below are the older model, used when WARVK_PCSS_LIGHT_ANGLE=0.
+  bool pcssEnabled = true;
   float pcssSearchRadius = 6.0f;
   float pcssMinRadius = 1.0f;
   float pcssMaxRadius = 3.0f;

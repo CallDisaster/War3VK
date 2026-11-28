@@ -36,6 +36,7 @@
 #include "../../subprojects/war3fx/shaders/war3_shadow_caster_interface.h"
 
 #include <sstream>
+#include <cstdio>
 
 #include "../dxvk/dxvk_access.h"
 #include "../dxvk/dxvk_buffer.h"
@@ -10905,6 +10906,9 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
       effectiveCsmConfig.shadowResolution);
 
   // 计算本帧级联数据（需要外部捕获世界相机矩阵后才会有效）
+  // The oblique fit takes its shear plane from the newest finished ground
+  // probe (scene depth of an earlier frame); a no-op unless it is enabled.
+  pollGroundProbe();
   War3WorldCameraState effectiveWorldCamera = input.scene.worldCamera;
   War3CsmData newCsm = m_csm.Compute(
       effectiveWorldCamera, mutableSettings.sun.direction,
@@ -11863,7 +11867,11 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
       copyColor(ctx, input.colorView);
     }
     if (needCopyDepth) {
-      copyDepth(ctx, input.depthView);
+      const War3WorldCameraState &probeCamera = input.scene.worldCamera;
+      copyDepth(ctx, input.depthView,
+                War3WorldCameraIsFreshForFrame(probeCamera, input.frameSerial)
+                    ? &probeCamera : nullptr,
+                input.frameSerial);
     }
   }
 
@@ -12311,6 +12319,40 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
         std::clamp(settings->shadows.pcfCascadeRadiusScale, 0.0f, 1.0f);
     ubo.params6 = Vector4(pcfKernel, pcfRotateMode, pcssSearchKernel,
                           pcfCascadeRadiusScale);
+    // World-scale penumbra (the default PCSS model since 2026-11-28, with
+    // Shadows.Pcss on): WARVK_PCSS_LIGHT_ANGLE = the light's angular radius in
+    // degrees (default 1.0; 0 restores the texel/depth-scale model),
+    // WARVK_PCSS_WORLD = "search,min,max" in world units (1 unit = 2.5 cm).
+    // The shader reads a negative params4.z as the tangent of that angle and
+    // the search/min/max fields as world units; the penumbra is then the same
+    // in every cascade, so the per-cascade radius taper is off. Environment
+    // only: the frozen x86 front carries the settings record and would never
+    // send a new player setting.
+    static const std::array<float, 4> s_worldPcss = [] {
+      std::array<float, 4> v = {1.0f, 12.0f, 0.75f, 16.0f};
+      const std::string angle = env::getEnvVar("WARVK_PCSS_LIGHT_ANGLE");
+      if (!angle.empty())
+        v[0] = float(std::atof(angle.c_str()));
+      const std::string world = env::getEnvVar("WARVK_PCSS_WORLD");
+      if (!world.empty())
+        std::sscanf(world.c_str(), "%f,%f,%f", &v[1], &v[2], &v[3]);
+      if (!std::isfinite(v[0]) || v[0] < 0.0f) v[0] = 0.0f;
+      v[0] = std::min(v[0], 4.0f);
+      v[1] = std::isfinite(v[1]) ? std::clamp(v[1], 0.5f, 128.0f) : 12.0f;
+      v[2] = std::isfinite(v[2]) ? std::clamp(v[2], 0.0f, 16.0f) : 0.75f;
+      v[3] = std::isfinite(v[3]) ? std::clamp(v[3], std::max(v[2], 0.5f), 128.0f) : 16.0f;
+      if (v[0] > 0.0f)
+        Logger::info(str::format("WarVK PCSS world scale: angle=", v[0],
+            " deg search=", v[1], " min=", v[2], " max=", v[3], " (world units)"));
+      return v;
+    }();
+    if (pcssEnable > 0.5f && s_worldPcss[0] > 0.0f) {
+      ubo.params3.w = s_worldPcss[1];
+      ubo.params4.x = s_worldPcss[2];
+      ubo.params4.y = s_worldPcss[3];
+      ubo.params4.z = -std::tan(s_worldPcss[0] * 0.0174532925f);
+      ubo.params6.w = 0.0f;
+    }
 
     if (semanticReceiverStabilityActive) {
       static uint32_t s_loggedSemanticReceiverStability = 0;

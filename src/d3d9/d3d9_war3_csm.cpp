@@ -6,7 +6,11 @@
 #include "../util/util_env.h"
 #include "../util/util_math.h"
 
+#include "../util/log/log.h"
+#include "../util/util_string.h"
+
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <string>
 
@@ -31,6 +35,23 @@ Vector4 War3CsmCalculator::normalize3(Vector4 v) {
   v.z *= invLen;
   v.w = 0.0f;
   return v;
+}
+
+// The default since 2026-11-28 (user's choice after the flicker rounds);
+// WARVK_CSM_OBLIQUE=0 restores the sun-aligned fit for comparisons.
+bool War3CsmObliqueEnabled() {
+  static const bool s_enabled = [] {
+    const std::string v = env::getEnvVar("WARVK_CSM_OBLIQUE");
+    return v.empty() || std::atoi(v.c_str()) > 0;
+  }();
+  return s_enabled;
+}
+
+void War3CsmCalculator::SetObliqueGroundHint(float z, uint64_t frameSerial) const {
+  if (!std::isfinite(z) || frameSerial == 0u)
+    return;
+  m_obliqueGroundHint = z;
+  m_obliqueGroundHintSerial = frameSerial;
 }
 
 bool War3CsmCalculator::ExtractPerspectiveNearFar(const Matrix4 &proj,
@@ -332,6 +353,62 @@ War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
   m_prevLightUp = u;
   m_lightBasisInitialized = true;
 
+  // Ground-plane oblique fit (default; WARVK_CSM_OBLIQUE=0 turns it off). An
+  // orthographic projection perpendicular to the sun rotates its texel grid
+  // whenever the sun moves; receivers and caster edges then slide across the
+  // grid and the rasterized edge changes phase every frame (measured 11-28 as
+  // per-pixel reversals along every shadow edge, gone with a locked sun). Here
+  // the grid is the world X/Y plane, fixed and snapped in world units, and the
+  // sun enters only as a shear onto the plane z = z0:
+  //   x' = x + (z0 - z) * dx/dz,  y' = y + (z0 - z) * dy/dz,  depth = zTop - z.
+  // Points on z0 never move in the map while the sun moves; casters move at
+  // their physical shadow speed. z0 follows the ground under the camera target
+  // (default War3 target distance along the view ray), quantized with
+  // hysteresis so it changes rarely.
+  static const float s_obliqueTargetDistance = [] {
+    const std::string v = env::getEnvVar("WARVK_CSM_OBLIQUE_DIST");
+    const float d = v.empty() ? 1650.0f : float(std::atof(v.c_str()));
+    return std::isfinite(d) && d > 0.0f ? d : 1650.0f;
+  }();
+  constexpr float kObliqueMaxShear = 4.0f;  // sun at least ~14 degrees up
+  const bool oblique = War3CsmObliqueEnabled() && m_cachedWorldUp.z > 0.5f &&
+      lightDir.z < -0.24f;
+  float obliqueKx = 0.0f, obliqueKy = 0.0f;
+  if (oblique) {
+    obliqueKx = lightDir.x / lightDir.z;
+    obliqueKy = lightDir.y / lightDir.z;
+    const float shear = std::sqrt(obliqueKx * obliqueKx + obliqueKy * obliqueKy);
+    if (shear > kObliqueMaxShear) {
+      obliqueKx *= kObliqueMaxShear / shear;
+      obliqueKy *= kObliqueMaxShear / shear;
+    }
+    Vector4 farCenter = invProj * Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+    const float viewForwardSign = farCenter.z * farCenter.w >= 0.0f ? 1.0f : -1.0f;
+    const Vector4 eye = invView * Vector4(0.0f, 0.0f, 0.0f, 1.0f);
+    const Vector4 forward = normalize3(invView * Vector4(0.0f, 0.0f, viewForwardSign, 0.0f));
+    // Prefer the measured ground height (scene depth under the middle of the
+    // view, a few frames old); without it, the point at the default War3
+    // target distance along the view ray.
+    const bool hintFresh = m_obliqueGroundHintSerial != 0u &&
+        camera.frameSerial >= m_obliqueGroundHintSerial &&
+        camera.frameSerial - m_obliqueGroundHintSerial <= kObliqueGroundHintMaxAge;
+    const float target = hintFresh
+        ? m_obliqueGroundHint
+        : eye.z + forward.z * s_obliqueTargetDistance;
+    if (std::isfinite(target) &&
+        (!m_obliqueZ0Valid || std::abs(target - m_obliqueZ0) > 48.0f)) {
+      m_obliqueZ0 = std::round(target / 16.0f) * 16.0f;
+      m_obliqueZ0Valid = true;
+      static uint32_t s_logged = 0;
+      if (s_logged < 32u) {
+        ++s_logged;
+        Logger::info(str::format("War3CSM: oblique z0=", m_obliqueZ0,
+            " source=", hintFresh ? "depth" : "default-distance",
+            " k=(", obliqueKx, ", ", obliqueKy, ") frame=", camera.frameSerial));
+      }
+    }
+  }
+
   for (uint32_t c = 0; c < cascadeCount; c++) {
     const float splitNear = splits[c];
     const float splitFar = splits[c + 1];
@@ -518,6 +595,62 @@ War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
       // 俯仰变化时反复重拟合出不同的光空间范围，表现成阴影沿墙面波浪流动。
       const float step = 8.0f;
       radiusPadded = std::ceil(radiusPadded / step) * step;
+    }
+
+    if (oblique) {
+      // A point of the sphere projects within R * sqrt(1 + k^2) of the
+      // projected centre along each axis, so these extents cover every
+      // receiver the view-depth split hands to this cascade. They are kept
+      // with hysteresis (grow at once with 10% headroom, shrink below 75%)
+      // so the texel size changes only in rare steps.
+      const float R = radiusPadded;
+      const float needX = R * std::sqrt(1.0f + obliqueKx * obliqueKx);
+      const float needY = R * std::sqrt(1.0f + obliqueKy * obliqueKy);
+      float &haveX = m_obliqueExtent[2u * c + 0u];
+      float &haveY = m_obliqueExtent[2u * c + 1u];
+      if (!(haveX >= needX) || haveX * 0.75f > needX)
+        haveX = std::ceil(needX * 1.1f / 64.0f) * 64.0f;
+      if (!(haveY >= needY) || haveY * 0.75f > needY)
+        haveY = std::ceil(needY * 1.1f / 64.0f) * 64.0f;
+      const float extentX = haveX + 2.0f * haveX / shadowRes;
+      const float extentY = haveY + 2.0f * haveY / shadowRes;
+      const double texelX = 2.0 * double(extentX) / double(shadowRes);
+      const double texelY = 2.0 * double(extentY) / double(shadowRes);
+      const double z0 = double(m_obliqueZ0);
+      double centerX = double(center.x) + (z0 - double(center.z)) * double(obliqueKx);
+      double centerY = double(center.y) + (z0 - double(center.z)) * double(obliqueKy);
+      centerX = std::round(centerX / texelX) * texelX;
+      centerY = std::round(centerY / texelY) * texelY;
+
+      // Depth is height below zTop; the slab keeps the old thickness (sphere
+      // plus margin, plus the upstream caster allowance), in 64-unit steps.
+      const float depthMarginO = (std::max)(config.depthRangeMargin, 0.0f);
+      const float extensionO = c >= 2u
+          ? (std::max)(config.farCasterDepthExtension, 0.0f)
+          : (std::max)(config.farCasterDepthExtension * 0.5f, 0.0f);
+      const float reach = (std::max)(radius3d, R) + depthMarginO;
+      const float zTop = std::ceil((center.z + reach + extensionO) / 64.0f) * 64.0f;
+      const float zBottom = std::floor((center.z - reach) / 64.0f) * 64.0f;
+
+      // Columns: x' = x - kx z + (kx z0 - cx); y' = -(y - ky z + ky z0 - cy)
+      // (y flipped so the light frame keeps the handedness of the old basis);
+      // depth = zTop - z.
+      Matrix4 lightView;
+      lightView[0] = Vector4(1.0f, 0.0f, 0.0f, 0.0f);
+      lightView[1] = Vector4(0.0f, -1.0f, 0.0f, 0.0f);
+      lightView[2] = Vector4(-obliqueKx, obliqueKy, -1.0f, 0.0f);
+      lightView[3] = Vector4(float(z0 * double(obliqueKx) - centerX),
+                             float(centerY - z0 * double(obliqueKy)), zTop, 1.0f);
+      const Matrix4 lightProj = makeOrthoOffCenterLH(
+          -extentX, extentX, -extentY, extentY, 0.0f,
+          (std::max)(zTop - zBottom, 1.0f));
+      out.cascades[c].lightViewProj = lightProj * lightView;
+      out.cascades[c].splitNear = splitNear;
+      out.cascades[c].splitFar = splitFar;
+      out.cascades[c].snappedCenterLightSpace =
+          Vector4(float(centerX), float(centerY), float(z0), 1.0f);
+      out.cascades[c].texelSize = float((std::max)(texelX, texelY));
+      continue;
     }
 
     float texelSize = (2.0f * radiusPadded) / shadowRes;

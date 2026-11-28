@@ -243,7 +243,7 @@ float computePcssRadius(uint cascadeIndex, vec2 uv, float refDepth,
   float searchRadius = max(ubo.u_params3.w, 0.0);
   float minRadius = max(ubo.u_params4.x, 0.0);
   float maxRadius = max(ubo.u_params4.y, minRadius);
-  float depthScale = max(ubo.u_params4.z, 0.0);
+  float depthScale = ubo.u_params4.z;
   if (!validFloat(ubo.u_params6.z) || ubo.u_params6.z < 0.0 ||
       ubo.u_params6.z > 1.0)
     return radius;
@@ -252,6 +252,21 @@ float computePcssRadius(uint cascadeIndex, vec2 uv, float refDepth,
       !validFloat(searchRadius) || !validFloat(minRadius) ||
       !validFloat(maxRadius) || !validFloat(depthScale))
     return radius;
+  // World-scale penumbra: identical to the direct receiver (see there).
+  if (depthScale < 0.0) {
+    mat4 m = ubo.u_lightViewProj[cascadeIndex];
+    vec3 l = ubo.u_sunDir.xyz;
+    float l2 = dot(l, l);
+    float along = abs(dot(m[2].xyz, l));
+    if (!(l2 > 1.0e-8) || !(along > 1.0e-12))
+      return radius;
+    along *= inversesqrt(l2);
+    float texelPerWorld = 0.25 * (length(m[0].xyz) + length(m[1].xyz)) / invRes;
+    searchRadius *= texelPerWorld;
+    minRadius *= texelPerWorld;
+    maxRadius *= texelPerWorld;
+    depthScale = -depthScale * texelPerWorld / along;
+  }
 
   float sum = 0.0;
   float count = 0.0;

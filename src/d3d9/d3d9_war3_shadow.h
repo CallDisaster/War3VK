@@ -777,6 +777,31 @@ namespace dxvk {
         VkExtent3D m_cachedDepthExtent = {0, 0, 1};
         VkFormat m_cachedDepthFormat = VK_FORMAT_UNDEFINED;
 
+        // Ground probe for the oblique CSM fit (WARVK_CSM_OBLIQUE): a few
+        // scene-depth texels in the middle of the world view are copied to
+        // host memory with the depth copy and read once the GPU has released
+        // the buffer. Never waited on; a busy ring skips a frame.
+        static constexpr uint32_t kGroundProbeSamples = 15u;
+        struct GroundProbeSlot {
+            Rc<DxvkBuffer> buffer;
+            Matrix4 invViewProj;
+            std::array<float, 2u * kGroundProbeSamples> ndc = { };
+            float minZ = 0.0f;
+            float maxZ = 1.0f;
+            float farRaw = 1.0f;
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            uint32_t sampleCount = 0u;
+            uint64_t frameSerial = 0u;
+            bool pending = false;
+        };
+        std::array<GroundProbeSlot, 4> m_groundProbe = { };
+        uint32_t m_groundProbeNext = 0u;
+        void recordGroundProbe(const Rc<DxvkCommandList>& ctx,
+                               const Rc<DxvkImageView>& srcDepthView,
+                               const War3WorldCameraState& camera,
+                               uint64_t frameSerial);
+        void pollGroundProbe();
+
         // Motion Vector Buffer（用于 ShadowTAA / 未来全屏 TAA）
         // 说明：当前阶段仅提供“相机运动向量”（基于深度 + prevViewProj 重投影）。
         Rc<DxvkImage> m_motionVectorImage;
@@ -1249,7 +1274,9 @@ namespace dxvk {
         void copyColor(const Rc<DxvkCommandList>& ctx,
                        const Rc<DxvkImageView>& dstView);
         void copyDepth(const Rc<DxvkCommandList>& ctx,
-                       const Rc<DxvkImageView>& srcDepthView);
+                       const Rc<DxvkImageView>& srcDepthView,
+                       const War3WorldCameraState* probeCamera = nullptr,
+                       uint64_t probeFrameSerial = 0u);
         void renderMotionVectors(const Rc<DxvkCommandList>& ctx,
                                  const War3PipelineInput& input);
         void renderShadowVisibility(const Rc<DxvkCommandList>& ctx,

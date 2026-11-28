@@ -8,6 +8,7 @@
 #include "../dxvk/dxvk_adapter.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -1318,7 +1319,9 @@ void War3ShadowReceiverPass::copyColor(const Rc<DxvkCommandList> &ctx,
 }
 
 void War3ShadowReceiverPass::copyDepth(const Rc<DxvkCommandList> &ctx,
-                                       const Rc<DxvkImageView> &srcDepthView) {
+                                       const Rc<DxvkImageView> &srcDepthView,
+                                       const War3WorldCameraState *probeCamera,
+                                       uint64_t probeFrameSerial) {
   if (!m_depthCopy || !m_depthCopyView || !srcDepthView)
     return;
 
@@ -1375,6 +1378,10 @@ void War3ShadowReceiverPass::copyDepth(const Rc<DxvkCommandList> &ctx,
 
   ctx->cmdCopyImage(DxvkCmdBuffer::ExecBuffer, &copyInfo);
 
+  // The source is in TRANSFER_SRC layout here; the probe reads it directly.
+  if (probeCamera)
+    recordGroundProbe(ctx, srcDepthView, *probeCamera, probeFrameSerial);
+
   // Transition back: src to DEPTH_STENCIL_ATTACHMENT_OPTIMAL, copy to
   // DEPTH_STENCIL_READ_ONLY_OPTIMAL
   barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
@@ -1402,6 +1409,175 @@ void War3ShadowReceiverPass::copyDepth(const Rc<DxvkCommandList> &ctx,
 
   ctx->track(srcDepthView->image(), DxvkAccess::Read);
   ctx->track(m_depthCopy, DxvkAccess::Write);
+}
+
+void War3ShadowReceiverPass::recordGroundProbe(
+    const Rc<DxvkCommandList> &ctx, const Rc<DxvkImageView> &srcDepthView,
+    const War3WorldCameraState &camera, uint64_t frameSerial) {
+  if (!War3CsmObliqueEnabled() || !camera.valid || frameSerial == 0u)
+    return;
+  const Rc<DxvkImage> &image = srcDepthView->image();
+  if (image->info().sampleCount != VK_SAMPLE_COUNT_1_BIT)
+    return;
+  const VkFormat format = image->info().format;
+  if (format != VK_FORMAT_D16_UNORM && format != VK_FORMAT_D24_UNORM_S8_UINT &&
+      format != VK_FORMAT_X8_D24_UNORM_PACK32 &&
+      format != VK_FORMAT_D32_SFLOAT && format != VK_FORMAT_D32_SFLOAT_S8_UINT)
+    return;
+  const D3DVIEWPORT9 &vp = camera.viewport;
+  const VkExtent3D extent = srcDepthView->mipLevelExtent(0u);
+  if (vp.Width < 16u || vp.Height < 16u || extent.width == 0u ||
+      extent.height == 0u || !(vp.MaxZ > vp.MinZ))
+    return;
+
+  GroundProbeSlot &slot = m_groundProbe[m_groundProbeNext];
+  if (slot.buffer && slot.buffer->isInUse(DxvkAccess::Read))
+    return; // still in flight: skip this frame rather than wait
+  if (!slot.buffer) {
+    DxvkBufferCreateInfo info = {};
+    info.size = 4u * kGroundProbeSamples;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+    info.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+    info.debugName = "War3 CSM ground probe";
+    slot.buffer = m_device->createBuffer(
+        info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (!slot.buffer || !slot.buffer->mapPtr(0u)) {
+      slot.buffer = nullptr;
+      return;
+    }
+  }
+
+  // A 5 x 3 grid over the middle of the world view (the camera target and
+  // the ground around it; the HUD and the horizon are outside it).
+  static constexpr float kFx[5] = {0.30f, 0.40f, 0.50f, 0.60f, 0.70f};
+  static constexpr float kFy[3] = {0.40f, 0.50f, 0.60f};
+  static_assert(5u * 3u == kGroundProbeSamples, "probe grid size");
+  const DxvkResourceBufferInfo dst = slot.buffer->getSliceInfo();
+  const VkImageSubresourceRange sub = srcDepthView->imageSubresources();
+  std::array<VkBufferImageCopy2, kGroundProbeSamples> regions = {};
+  uint32_t n = 0u;
+  for (float fy : kFy) {
+    for (float fx : kFx) {
+      const float px = float(vp.X) + fx * float(vp.Width);
+      const float py = float(vp.Y) + fy * float(vp.Height);
+      const int32_t ix = std::clamp(int32_t(px), 0, int32_t(extent.width) - 1);
+      const int32_t iy = std::clamp(int32_t(py), 0, int32_t(extent.height) - 1);
+      VkBufferImageCopy2 &r = regions[n];
+      r = {VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2};
+      r.bufferOffset = dst.offset + 4u * n; // depth copies need 4-byte offsets
+      r.imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+      r.imageSubresource.mipLevel = sub.baseMipLevel;
+      r.imageSubresource.baseArrayLayer = sub.baseArrayLayer;
+      r.imageSubresource.layerCount = 1u;
+      r.imageOffset = {ix, iy, 0};
+      r.imageExtent = {1u, 1u, 1u};
+      slot.ndc[2u * n + 0u] =
+          (float(ix) + 0.5f - float(vp.X)) / float(vp.Width) * 2.0f - 1.0f;
+      slot.ndc[2u * n + 1u] =
+          1.0f - (float(iy) + 0.5f - float(vp.Y)) / float(vp.Height) * 2.0f;
+      ++n;
+    }
+  }
+
+  VkCopyImageToBufferInfo2 copy = {VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2};
+  copy.srcImage = image->handle();
+  copy.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  copy.dstBuffer = dst.buffer;
+  copy.regionCount = n;
+  copy.pRegions = regions.data();
+  ctx->cmdCopyImageToBuffer(DxvkCmdBuffer::ExecBuffer, &copy);
+
+  VkMemoryBarrier2 toHost = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+  toHost.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+  toHost.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+  toHost.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+  toHost.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+  VkDependencyInfo dep = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  dep.memoryBarrierCount = 1u;
+  dep.pMemoryBarriers = &toHost;
+  ctx->cmdPipelineBarrier(DxvkCmdBuffer::ExecBuffer, &dep);
+  ctx->track(slot.buffer, DxvkAccess::Write);
+
+  slot.invViewProj = camera.invViewProj;
+  slot.minZ = vp.MinZ;
+  slot.maxZ = vp.MaxZ;
+  slot.format = format;
+  slot.sampleCount = n;
+  slot.frameSerial = frameSerial;
+  slot.pending = true;
+  float farRaw = 1.0f;
+  if (!war3::render::InferWar3FarClearRaw(camera, farRaw) || !(farRaw >= 0.5f))
+    farRaw = vp.MaxZ;
+  slot.farRaw = farRaw;
+  m_groundProbeNext = (m_groundProbeNext + 1u) % uint32_t(m_groundProbe.size());
+}
+
+void War3ShadowReceiverPass::pollGroundProbe() {
+  // Newest finished probe wins; older finished ones are just released.
+  GroundProbeSlot *best = nullptr;
+  for (GroundProbeSlot &slot : m_groundProbe) {
+    if (!slot.pending || !slot.buffer || slot.buffer->isInUse(DxvkAccess::Read))
+      continue;
+    if (!best || slot.frameSerial > best->frameSerial) {
+      if (best)
+        best->pending = false;
+      best = &slot;
+    } else {
+      slot.pending = false;
+    }
+  }
+  if (!best)
+    return;
+  best->pending = false;
+
+  const auto *bytes = static_cast<const uint8_t *>(best->buffer->mapPtr(0u));
+  if (!bytes)
+    return;
+  std::array<float, kGroundProbeSamples> heights = {};
+  uint32_t valid = 0u;
+  for (uint32_t i = 0u; i < best->sampleCount; ++i) {
+    float raw = 0.0f;
+    if (best->format == VK_FORMAT_D16_UNORM) {
+      uint16_t v = 0u;
+      std::memcpy(&v, bytes + 4u * i, sizeof(v));
+      raw = float(v) / 65535.0f;
+    } else if (best->format == VK_FORMAT_D32_SFLOAT ||
+               best->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
+      std::memcpy(&raw, bytes + 4u * i, sizeof(raw));
+    } else {
+      uint32_t v = 0u;
+      std::memcpy(&v, bytes + 4u * i, sizeof(v));
+      raw = float(v & 0x00FFFFFFu) / 16777215.0f;
+    }
+    // Sky / cleared far plane and anything outside the viewport depth range
+    // carry no ground.
+    if (!std::isfinite(raw) || raw <= best->minZ ||
+        raw >= best->farRaw - 1.0e-5f || raw > best->maxZ)
+      continue;
+    const float ndcZ = (raw - best->minZ) / (best->maxZ - best->minZ);
+    const Vector4 p = best->invViewProj *
+        Vector4(best->ndc[2u * i], best->ndc[2u * i + 1u], ndcZ, 1.0f);
+    if (!(std::abs(p.w) > 1.0e-12f))
+      continue;
+    const float z = p.z / p.w;
+    if (std::isfinite(z))
+      heights[valid++] = z;
+  }
+  // A view that is mostly sky or mostly something unknown keeps the last
+  // estimate (or the default-distance fallback once it goes stale).
+  if (valid < 5u)
+    return;
+  std::nth_element(heights.begin(), heights.begin() + valid / 2u,
+                   heights.begin() + valid);
+  m_csm.SetObliqueGroundHint(heights[valid / 2u], best->frameSerial);
+  static uint32_t s_hints = 0u;
+  if (s_hints < 3u || (s_hints % 1200u) == 0u)
+    Logger::info(str::format("War3CSM: ground probe z=", heights[valid / 2u],
+        " samples=", valid, "/", best->sampleCount,
+        " frame=", best->frameSerial, " hint#", s_hints));
+  ++s_hints;
 }
 
 
