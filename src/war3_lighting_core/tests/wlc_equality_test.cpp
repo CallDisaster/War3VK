@@ -14,12 +14,16 @@
 #include "war3/effects/war3_sun_cycle.h"
 
 #include "war3/render/war3_shadow_alpha_cascade_contract.h"
+#include "war3/render/war3_point_shadow_cpu_plan.h"
+#include "d3d9_war3_light.h"
 
 #include "../wlc_caster.h"
 #include "../wlc_csm.h"
+#include "../wlc_point.h"
 #include "../wlc_receiver.h"
 #include "../wlc_sun.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -526,6 +530,244 @@ void TestCaster() {
   ExpectCaster(first.alphaRef == 0.75f, "first cascade keeps the reference");
 }
 
+// --- point lights: War3LightManager, the light block, the cube plan ---
+
+struct PointRng {
+  uint64_t state;
+  explicit PointRng(uint64_t seed) : state(seed * 6364136223846793005ull + 1442695040888963407ull) {}
+  uint32_t Next() {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return uint32_t(state >> 33);
+  }
+  float Uniform(float lo, float hi) { return lo + (hi - lo) * float(Next() & 0xffffffu) / float(0xffffff); }
+  bool Chance(uint32_t percent) { return Next() % 100u < percent; }
+};
+
+void ExpectPoint(bool ok, const char* what, int scenario) {
+  ++g_checked;
+  if (!ok) {
+    if (g_failures < 40)
+      std::printf("DIFF point %s scenario=%d\n", what, scenario);
+    ++g_failures;
+  }
+}
+
+template <typename A, typename B>
+bool SameBytes(const A& a, const B& b) {
+  static_assert(sizeof(A) == sizeof(B), "compared fields differ in size");
+  return std::memcmp(&a, &b, sizeof(A)) == 0;
+}
+
+void TestPointDefaults() {
+  const dxvk::War3ShadowSettings o;
+  const wl::PointShadowSettings c;
+  ExpectPoint(c.pointLightsEnabled == o.pointLightsEnabled && c.pointShadowEnabled == o.pointShadowEnabled &&
+              c.pointShadowMaxLights == o.pointShadowMaxLights &&
+              c.pointShadowResolution == o.pointShadowResolution && SameBits(c.pointShadowBias, o.pointShadowBias) &&
+              SameBits(c.pointShadowPcfRadiusNear, o.pointShadowPcfRadiusNear) &&
+              SameBits(c.pointShadowPcfRadiusFar, o.pointShadowPcfRadiusFar) &&
+              SameBits(c.pointShadowTexelBiasScale, o.pointShadowTexelBiasScale) &&
+              SameBits(c.pointShadowRangeFadeStart, o.pointShadowRangeFadeStart) &&
+              SameBits(c.pointShadowCasterCullPadding, o.pointShadowCasterCullPadding) &&
+              c.pointShadowFaceCulling == o.pointShadowFaceCulling &&
+              c.pointShadowDebugLightIndex == o.pointShadowDebugLightIndex && !o.pointRayShadowEnabled &&
+              o.pointShadowMaxCastersPerFace == 0u && o.pointShadowMaxFacesPerFrame == 6u &&
+              !o.pointShadowTemporalReuse,
+              "defaults", 0);
+}
+
+void RunPointScenario(int scenario, PointRng& rng, long& shadowPlans, long& faceLists) {
+  auto& manager = dxvk::War3LightManager::Instance();
+  manager.ClearLights();
+  const uint32_t lightCount = 1u + rng.Next() % 16u;
+  std::vector<wl::PointLight> core;
+  for (uint32_t i = 0; i < lightCount; ++i) {
+    const float x = rng.Uniform(-4000.0f, 4000.0f), y = rng.Uniform(-4000.0f, 4000.0f);
+    const float z = rng.Chance(3) ? std::nanf("") : rng.Uniform(-200.0f, 900.0f);
+    const float range = rng.Chance(10) ? rng.Uniform(0.0f, 1.5f) : rng.Uniform(50.0f, 3000.0f);
+    const float r = rng.Chance(10) ? 0.0f : rng.Uniform(0.0f, 1.0f);
+    const float g = rng.Chance(10) ? 0.0f : rng.Uniform(0.0f, 1.0f);
+    const float b = rng.Chance(10) ? 0.0f : rng.Uniform(0.0f, 1.0f);
+    const float intensity = rng.Chance(8) ? 0.0f : rng.Uniform(0.0f, 6.0f);
+    const float shadow = rng.Chance(40) ? 0.0f : (rng.Chance(50) ? 1.0f : rng.Uniform(0.0f, 1.0f));
+    const int32_t id = manager.AddPointLight(x, y, z, range, r, g, b, intensity, shadow);
+    const bool active = !rng.Chance(12);
+    if (!active)
+      manager.SetPointLightActive(id, false);
+    wl::PointLight light;
+    light.position = wl::Vec4(x, y, z, std::max(1.0f, range));
+    light.color = wl::Vec4(std::max(0.0f, r), std::max(0.0f, g), std::max(0.0f, b), std::max(0.0f, intensity));
+    light.shadowIntensity = std::clamp(shadow, 0.0f, 1.0f);
+    light.active = active;
+    core.push_back(light);
+  }
+  const float cx = rng.Uniform(-5000.0f, 5000.0f), cy = rng.Uniform(-5000.0f, 5000.0f);
+  const float cz = rng.Uniform(300.0f, 3000.0f);
+  const dxvk::War3PointLightFrameSnapshot snapshot =
+      manager.GetFrameSnapshot(uint64_t(scenario) + 1u, dxvk::Vector4(cx, cy, cz, 1.0f));
+  const wl::PointLightList list = wl::RankPointLights(core.data(), uint32_t(core.size()), wl::Vec4(cx, cy, cz, 1.0f));
+
+  bool sameList = list.count == snapshot.count && list.shadowCount == snapshot.shadowCount &&
+      list.hasAny == snapshot.hasAny;
+  for (uint32_t i = 0; sameList && i < list.count; ++i) {
+    const dxvk::War3PointLight& o = snapshot.lights[i];
+    sameList = SameBytes(list.lights[i].position, o.position) && SameBytes(list.lights[i].color, o.color) &&
+        SameBits(list.lights[i].shadowIntensity, o.params.x);
+  }
+  ExpectPoint(sameList, "light list", scenario);
+
+  // The light block: WarVK's freezePointUniform with the original matrix type.
+  dxvk::Matrix4 view, proj;
+  MakeCamera(cx * 0.5f, cy * 0.5f, 0.0f, rng.Uniform(-180.0f, 180.0f), rng.Uniform(20.0f, 80.0f),
+             rng.Uniform(800.0f, 3000.0f), Lens{}, view, proj);
+  wl::PointShadowSettings settings;
+  settings.pointLightsEnabled = !rng.Chance(10);
+  wl::PointLightUniform expected;
+  std::memset(&expected, 0, sizeof(expected));
+  if (settings.pointLightsEnabled && snapshot.hasAny) {
+    expected.count = std::min<uint32_t>(snapshot.count, 16u);
+    for (uint32_t i = 0; i < expected.count; ++i) {
+      const dxvk::War3PointLight& source = snapshot.lights[i];
+      const dxvk::Vector4 viewPosition = view * dxvk::Vector4(source.position.x, source.position.y,
+                                                              source.position.z, 1.0f);
+      expected.lights[i].position = ToCore(source.position);
+      expected.lights[i].color = ToCore(source.color);
+      expected.lights[i].params = wl::Vec4(source.params.x, viewPosition.x, viewPosition.y, viewPosition.z);
+    }
+  }
+  const wl::PointLightUniform packed = wl::PackPointLightUniform(list, ToCore(view), settings);
+  ExpectPoint(SameBytes(packed, expected), "light block", scenario);
+
+  // The cube plan against War3BuildPointShadowCpuPlan.
+  const uint32_t resolutions[] = {128u, 256u, 512u, 1024u, 2048u, 100u, 4096u};
+  settings.pointShadowEnabled = !rng.Chance(10);
+  settings.pointShadowResolution = resolutions[rng.Next() % 7u];
+  settings.pointShadowMaxLights = rng.Next() % 6u;
+  settings.pointShadowFaceCulling = !rng.Chance(20);
+  settings.pointShadowCasterCullPadding = rng.Chance(20) ? rng.Uniform(0.5f, 2.0f) : 1.2f;
+
+  dxvk::war3::render::War3PointShadowCpuPlanRequest request;
+  request.generation = {1u, 1u, 1u, 1u};
+  auto& payload = request.payload;
+  payload.settings.pointLightsEnabled = settings.pointLightsEnabled;
+  payload.settings.pointShadowEnabled = settings.pointShadowEnabled;
+  payload.settings.pointShadowFaceCulling = settings.pointShadowFaceCulling;
+  payload.settings.pointShadowResolution = settings.pointShadowResolution;
+  payload.settings.pointShadowMaxLights = settings.pointShadowMaxLights;
+  payload.settings.pointShadowMaxFacesPerFrame = 6u;
+  payload.settings.pointShadowMaxCastersPerFace = 0u;
+  payload.settings.pointShadowUpdatePeriod = 1u;
+  payload.settings.pointShadowCasterCullPadding = settings.pointShadowCasterCullPadding;
+  payload.seal = {1u, 1u, 1u};
+  payload.hasAnyLight = snapshot.hasAny;
+  payload.shadowLightCount = snapshot.shadowCount;
+  for (uint32_t i = 0; i < std::min<uint32_t>(snapshot.shadowCount, 4u); ++i) {
+    const dxvk::War3PointLight& l = snapshot.lights[i];
+    payload.lights[i].position = {l.position.x, l.position.y, l.position.z, l.position.w};
+    payload.lights[i].shadowIntensity = l.params.x;
+    payload.lights[i].id = l.id;
+  }
+  struct Sphere { wl::Vec4 center; float radius; };
+  std::vector<Sphere> spheres;
+  const uint32_t casterCount = 1u + rng.Next() % 60u;
+  for (uint32_t i = 0; i < casterCount; ++i) {
+    dxvk::war3::render::War3PointShadowCpuCaster caster;
+    const wl::PointLight* anchor = list.count ? &list.lights[rng.Next() % list.count] : nullptr;
+    const float ox = anchor && std::isfinite(anchor->position.x) ? anchor->position.x : 0.0f;
+    const float oy = anchor && std::isfinite(anchor->position.y) ? anchor->position.y : 0.0f;
+    const float spread = rng.Uniform(10.0f, 4000.0f);
+    caster.boundsCenter = {ox + rng.Uniform(-spread, spread), oy + rng.Uniform(-spread, spread),
+                           rng.Uniform(-300.0f, 900.0f), 1.0f};
+    caster.boundsRadius = rng.Chance(5) ? 0.0f : (rng.Chance(2) ? std::nanf("") : rng.Uniform(1.0f, 600.0f));
+    caster.positionBufferIdentity = 1u;
+    caster.positionBufferSize = 64u;
+    caster.indexed = false;
+    caster.frozenComplete = true;
+    payload.storage.casters.push_back(caster);
+    spheres.push_back({wl::Vec4(caster.boundsCenter.x, caster.boundsCenter.y, caster.boundsCenter.z, 1.0f),
+                       caster.boundsRadius});
+  }
+  const auto result = dxvk::war3::render::War3BuildPointShadowCpuPlan(std::move(request));
+  const wl::PointShadowPlan plan = wl::PlanPointShadows(list, settings);
+  const bool rendered = result.disposition == dxvk::war3::render::War3PointShadowCpuPlanDisposition::Render;
+  bool samePlan = rendered == (plan.lightCount > 0u);
+  if (samePlan && rendered) {
+    ++shadowPlans;
+    samePlan = result.shadowLightCount == plan.lightCount && result.resolution == plan.resolution &&
+        result.resourceCapacityLights == plan.capacityLights;
+    for (uint32_t i = 0; samePlan && i < plan.lightCount; ++i) {
+      const auto& o = result.lights[i];
+      samePlan = SameBytes(o.lightPositionRange, plan.lights[i].lightPositionRange) &&
+          SameBits(o.shadowIntensity, plan.lights[i].shadowIntensity) &&
+          SameBytes(o.faceViewProjection, plan.lights[i].faceViewProj);
+      for (uint32_t face = 0; samePlan && face < 6u; ++face) {
+        std::vector<uint32_t> kept;
+        for (uint32_t c = 0; c < spheres.size(); ++c) {
+          if (wl::PointCasterInRange(spheres[c].center, spheres[c].radius, plan.lights[i].lightPositionRange,
+                                     settings) &&
+              wl::PointCasterOnFace(spheres[c].center, spheres[c].radius, plan.lights[i].lightPositionRange, face,
+                                    settings))
+            kept.push_back(c);
+        }
+        samePlan = kept == result.storage.faceCasters[i * 6u + face];
+        ++faceLists;
+      }
+    }
+  }
+  ExpectPoint(samePlan, "cube plan", scenario);
+}
+
+void TestPointUniforms() {
+  wl::PointShadowPlan plan;
+  plan.lightCount = 2;
+  plan.resolution = 1024;
+  plan.lights[0].lightPositionRange = wl::Vec4(1.0f, 2.0f, 3.0f, 400.0f);
+  plan.lights[0].shadowIntensity = 1.0f;
+  plan.lights[1].lightPositionRange = wl::Vec4(4.0f, 5.0f, 6.0f, 50.0f);
+  plan.lights[1].shadowIntensity = 0.5f;
+  wl::PointShadowSettings s;
+  wl::PointShadowUniform u = wl::PackPointShadowUniform(plan, s, 0x1u);
+  ExpectPoint(u.lightCount == 2u && u.debugLightIndex == 0u && u.samplerIndex == 0u &&
+              SameBytes(u.filterParams, wl::Vec4(0.65f, 1.15f, 0.50f, 0.78f)) &&
+              SameBits(u.lights[0].bias, 0.05f) && u.lights[0].enabled == 1.0f &&
+              u.lights[0].shadowIntensity == 1.0f && u.lights[1].enabled == 0.0f &&
+              u.lights[1].shadowIntensity == 0.0f && u.lights[2].lightPos.w == 0.0f,
+              "shadow block", 0);
+  s.pointShadowBias = std::nanf("");
+  s.pointShadowPcfRadiusNear = 9.0f;
+  s.pointShadowPcfRadiusFar = std::nanf("");
+  s.pointShadowTexelBiasScale = -1.0f;
+  s.pointShadowRangeFadeStart = 2.0f;
+  s.pointShadowDebugLightIndex = 9u;
+  u = wl::PackPointShadowUniform(plan, s);
+  ExpectPoint(SameBits(u.lights[1].bias, 0.05f) && u.lights[1].enabled == 1.0f && u.debugLightIndex == 3u &&
+              SameBytes(u.filterParams, wl::Vec4(4.0f, 4.0f, 0.0f, 0.98f)),
+              "shadow block fallbacks", 0);
+
+  wl::CasterDraw leaf;
+  leaf.alphaTested = true;
+  leaf.alphaRef = 192.0f / 255.0f;
+  leaf.terrain = true;
+  plan.lights[1].faceViewProj[3][3] = wl::Vec4(7.0f, 8.0f, 9.0f, 1.0f);
+  const wl::PointCasterPush pc = wl::PackPointCasterPush(plan, 1, 3, leaf);
+  ExpectPoint(pc.flags == (wl::kCasterFlagPointLinearDepth | wl::kCasterFlagAlphaTest) &&
+              pc.alphaRef == leaf.alphaRef && pc.terrainDepthBias == 0.0f && pc.resolution == 1024u &&
+              SameBytes(pc.lightPositionRange, plan.lights[1].lightPositionRange) &&
+              SameBytes(pc.faceViewProj, plan.lights[1].faceViewProj[3]),
+              "caster push", 0);
+}
+
+void TestPointLights() {
+  TestPointDefaults();
+  TestPointUniforms();
+  PointRng rng(20261130u);
+  long shadowPlans = 0, faceLists = 0;
+  for (int scenario = 0; scenario < 4000; ++scenario)
+    RunPointScenario(scenario, rng, shadowPlans, faceLists);
+  dxvk::War3LightManager::Instance().ClearLights();
+  std::printf("point lights: 4000 scenarios, %ld cube plans, %ld face caster lists\n", shadowPlans, faceLists);
+}
+
 } // namespace
 
 int main() {
@@ -535,6 +777,7 @@ int main() {
   TestWorldLighting();
   TestReceiver();
   TestCaster();
+  TestPointLights();
   std::printf("wlc equality: %ld checks, %d differences; csm frames %ld, oblique %ld, z0 moves %ld "
               "(oblique=%s dist=%s minDeg=%s)\n", g_checked, g_failures, g_csmFrames, g_obliqueFrames, g_z0Moves,
               std::getenv("WARVK_CSM_OBLIQUE") ? std::getenv("WARVK_CSM_OBLIQUE") : "default",

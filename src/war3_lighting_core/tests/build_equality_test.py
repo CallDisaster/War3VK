@@ -28,7 +28,9 @@ SOURCES = [ROOT / 'src/war3_lighting_core/tests/wlc_equality_test.cpp',
            ROOT / 'src/war3_lighting_core/wlc_sun.cpp',
            ROOT / 'src/war3_lighting_core/wlc_receiver.cpp',
            ROOT / 'src/war3_lighting_core/wlc_caster.cpp',
-           ROOT / 'src/d3d9/d3d9_war3_csm.cpp']
+           ROOT / 'src/war3_lighting_core/wlc_point.cpp',
+           ROOT / 'src/d3d9/d3d9_war3_csm.cpp',
+           ROOT / 'src/d3d9/war3/render/war3_point_shadow_cpu_plan.cpp']
 ENVIRONMENTS = [{}, {'WARVK_CSM_OBLIQUE': '0'}, {'WARVK_CSM_OBLIQUE_MIN_DEG': '14'},
                 {'WARVK_CSM_OBLIQUE_DIST': '1200', 'WARVK_CSM_OBLIQUE_MIN_DEG': '45'}]
 QUIET = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS

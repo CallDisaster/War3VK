@@ -19,7 +19,8 @@ W3 计划（`docs/plan/2026-11-29-w3-viewport-lighting.md`）的共享核心。A
 | `wlc_csm.h/.cpp` | 太阳的级联阴影 `CsmCalculator`（含地平面斜投影） | `d3d9_war3_csm.cpp` |
 | `wlc_receiver.h/.cpp` | 接收端 UBO（768 字节）及其打包 `PackReceiverUniform` | `d3d9_war3_shadow.cpp` War3ShadowReceiverPass::Run |
 | `wlc_caster.h/.cpp` | 投射物管线的深度偏移、地表深度偏移、远级联 Alpha 阈值、每次绘制的推常量 `PackCasterPush` | `d3d9_war3_shadow.cpp` 投射物管线与 CSM 绘制循环、`war3_shadow_alpha_cascade_contract.h` |
-| `shaders/` | 接收端全屏着色器、投射物片段着色器与遮罩、投射物顶点辅助，及预编译的 `spirv/*.spv` | `subprojects/war3fx/shaders/war3_shadow_receiver.frag`、`war3_shadow_caster_frag.frag`、`war3_shadow_caster_mask.frag`、`war3_shadow_caster_vert.vert` |
+| `wlc_point.h/.cpp` | 点光：一帧的灯表 `RankPointLights`，灯块与点光阴影块的打包，哪几盏灯有立方阴影 `PlanPointShadows`（含六面矩阵），立方图投射物的剔除与推常量 | `d3d9_war3_light.h` War3LightManager、`war3_point_shadow_cpu_plan.cpp`、`d3d9_war3_shadow.cpp` 的 freezePointUniform、PointShadowUniform 与立方面绘制循环 |
+| `shaders/` | 接收端全屏着色器（只有太阳 / 太阳加点光）、投射物片段着色器与遮罩、点光投射物片段着色器、投射物顶点辅助，及预编译的 `spirv/*.spv` | `subprojects/war3fx/shaders/war3_shadow_receiver.frag`、`war3_shadow_caster_frag.frag`、`war3_shadow_caster_mask.frag`、`war3_shadow_caster_point_frag.frag`、`war3_shadow_caster_vert.vert` |
 
 与原实现的差别（都不改变结果）：
 
@@ -48,6 +49,13 @@ python -I src/war3_lighting_core/tests/build_equality_test.py <输出目录>
 - 故意改坏三处常数（平面滞后阈值、贴图像素余量、地面受光下限），测试都能查出。
 
 世界光照合成和接收端打包在原实现里写在函数内部，不能单独调用，所以只用独立算出的期望值测试。等宿主改用核心时，再用游戏截图回归来锁住。
+
+2026-11-30 加了点光（M2），每组环境多跑 4000 个随机场景：
+
+- 灯表直接对比 `War3LightManager::GetFrameSnapshot`：顺序、投影前缀、每盏灯的字节都相同。
+- 灯块对比原文 freezePointUniform 的写法（DXVK 的矩阵乘向量）。
+- 立方阴影对比 `War3BuildPointShadowCpuPlan`：投影灯数、容量、分辨率、六面矩阵，以及每面保留下来的投射物。
+- 合计 2480 个立方阴影规划、28512 个面的投射物表；全部比较项共 1,066,535 项，0 处不同。
 
 ## 给编辑器的接法（M1）
 
@@ -157,7 +165,54 @@ Lost Temple 一局，`WARVK_D3D9_UNIT_LIGHT_PROBE=1` 记下每种贴图与状态
   - `ReceiverShadowSettings` 与 `WorldPcss` 用默认值，或按地图的 csm.setTuning。
 - **调试模式（`ReceiverShadowSettings::debugMode`）：** 1 = 级联着色，2 = 可见度，3 = 深度。
 
+## 点光（M2）
+
+### 灯从哪来
+
+地图用 `pointLight.*` 命令建灯，规则见 `war3_japi_v1.cpp` 的各条 PointLight 处理：
+
+- create(x, y, z, range, r, g, b, intensity)：range ≤ 0、颜色分量为负或非有限、intensity 为负，整条拒绝。存下的 range 是 max(1, range)，shadowIntensity 初值 0。最多同时 16 盏。
+- setShadowEnabled 把 shadowIntensity 设为 1 或 0；setEnabled 开关灯（关掉的灯留在表里，不画）。
+- setShadowConfig(id, 分辨率, 偏移)：分辨率是 128..2048 的 2 的幂，偏移 0..10。它设全局的分辨率和偏移，并打开 `pointLightsEnabled` 与 `pointShadowEnabled`，没有命令能关回去。
+- 两个开关默认都关：地图没调过 setShadowConfig 的话，游戏里一盏灯都不画。`pointShadowMaxLights` 是 1，没有命令能改。
+- 公开 id 由全进程一个计数器发，从 1 开始，只在创建成功时加一。天气、点光、局部雾、闪电共用这个计数器，id 永不复用。
+
+### 一帧的顺序
+
+1. 灯表：`RankPointLights(按创建顺序的活灯, 灯数, 相机世界位置)`。投影的灯排前面（最多 4 盏），其余按 强度 × 颜色峰值 × 半径² / (1 + 距离²) 排序。
+2. 立方阴影：`PlanPointShadows(灯表, 设置)`。`lightCount` 为 0 就不画立方图。
+   - 投影灯数 = min(灯表的投影前缀, pointShadowMaxLights, 显存容量)。容量按 96 MiB 算：2048 的立方图只够 1 盏，1024 够 4 盏。
+   - 立方体数组共 6 × `capacityLights` 层，第 i 盏灯占第 6i..6i+5 层，面的顺序按 Vulkan 的 +X −X +Y −Y +Z −Z。
+3. 每盏灯、每个面画一遍投射物：
+   - 先用 `PointCasterInRange`（灯球加 20% 余量）和 `PointCasterOnFace`（面的视锥，按包围球）剔除。两个测试都只多留不少剪，剔除不改变画面。
+   - D32_SFLOAT 清成 1.0。视口 (0, 0, R, R) 不翻转，和 CSM 的翻转视口不同。
+   - 深度测试和写入都开，LESS_OR_EQUAL，开深度夹紧，不剔背面。
+   - 所有投射物都用 `wlc_shadow_caster_point.frag`，它写径向距离 / 半径作深度，所以光栅深度偏移不起作用。
+   - 推常量用 `PackPointCasterPush`（96 字节，前 80 字节与 CasterPush 相同，顶点着色器照用太阳投射物的那个）。管线布局的推常量范围取 96 字节。
+   - 哪些绘制投射、Alpha 阈值怎么取，都与太阳投射物相同，只是不加远级联的阈值偏移。
+4. 接收端：灯表开着（`PointLightsDrawn`）时用 `wlc_receiver.frag`，`ReceiverFrame::pointLights = true`。否则用 `wlc_sun_receiver.frag`，两者的太阳结果相同。
+   - 灯块：`PackPointLightUniform(灯表, view, 设置)`，view 与 `ReceiverFrame::view` 相同。
+   - 点光阴影块：`PackPointShadowUniform(规划, 设置, 已画完的灯的位掩码)`。没画完的灯按无阴影处理。
+
+### 接收端绑定表（`wlc_receiver.frag` + `wlc_fullscreen.vert`，set 0）
+
+binding 0..5 与太阳接收端相同，另加：
+
+| binding | 类型 | 内容 |
+|---|---|---|
+| 6 | uniform buffer（scalar，784 字节） | `PackPointLightUniform` 的结果 |
+| 7 | samplerCubeArray | 点光立方阴影，NEAREST、CLAMP_TO_EDGE、不比较。没有点光阴影时绑任一立方体数组 |
+| 8 | uniform buffer（scalar，160 字节） | `PackPointShadowUniform` 的结果 |
+
+- **法线来自深度：** 点光的法线由相邻四个深度像素重建（`computePointLightViewNormal`）。它要求 `farClearKnown` = true，还要用 `ReceiverFrame::proj`，所以这两项必须按真实相机填。
+- **没有移植的：**
+  - WarVK 的原生模型光：审过的原版模型自带的灯，由游戏的固定管线灯转来，同时最多 2 盏；
+  - 屏幕空间接触光线（WarVK 默认关）；
+  - 调试模式 6。
+- **哈希 Alpha（默认关）：** 点光投射物的噪声种子在 WarVK 里是 DXVK 的采样器编号，核心取 0，开了以后噪声与 WarVK 不同。
+
 ## 尚未做
 
 - WarVK 宿主改用核心（第二步，本机负载降下来以后做）。
 - 着色器的 GPU 对照：同一组输入下核心与 WarVK 原着色器输出逐像素相同。现在靠文本相同保证，函数一字不差。
+- 点光：原生模型光（M2b）；屏幕空间接触光线。
