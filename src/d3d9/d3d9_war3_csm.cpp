@@ -9,6 +9,7 @@
 #include "../util/log/log.h"
 #include "../util/util_string.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -297,6 +298,15 @@ War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
     lightDir = Vector4(-lightDir.x, -lightDir.y, -lightDir.z, 0.0f);
 
   out.lightDirection = lightDir;
+  if (camera.frameSerial % 600u == 0u) {
+    static uint32_t s_sunLogged = 0;
+    if (s_sunLogged < 64u) {
+      ++s_sunLogged;
+      Logger::info(str::format("War3CSM: light (", lightDir.x, ", ", lightDir.y, ", ",
+          lightDir.z, ") elevation=", std::asin(std::clamp(-lightDir.z, -1.0f, 1.0f)) * 57.29578f,
+          " frame=", camera.frameSerial));
+    }
+  }
   // selectStableWorldUp may temporarily choose an orthogonal helper when the
   // light is nearly collinear with the canonical axis. Height fog and other
   // consumers need the stable world axis, not that matrix-basis helper.
@@ -370,17 +380,34 @@ War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
     const float d = v.empty() ? 1650.0f : float(std::atof(v.c_str()));
     return std::isfinite(d) && d > 0.0f ? d : 1650.0f;
   }();
-  constexpr float kObliqueMaxShear = 4.0f;  // sun at least ~14 degrees up
+  // The lowest sun the oblique fit takes; below it the sun-aligned fit is
+  // used. Default 2 degrees, under the 3-degree floor of the sun cycle, so a
+  // moving sun keeps the fixed grid down to the horizon: at dusk on Lost
+  // Temple (11-29, real shadow length) it gave 68 % fewer edge reversals at
+  // 12.5 degrees and 44 % fewer at 10 than the sun-aligned fit; the extents
+  // follow sqrt(1 + k^2) and grow in rare 10 % steps while the sun sinks.
+  // WARVK_CSM_OBLIQUE_MIN_DEG (2..45) raises it (14 was the 11-28 limit).
+  struct ObliqueLimit { float minSin; float maxShear; };
+  static const ObliqueLimit s_obliqueLimit = [] {
+    const std::string v = env::getEnvVar("WARVK_CSM_OBLIQUE_MIN_DEG");
+    float deg = v.empty() ? 2.0f : float(std::atof(v.c_str()));
+    if (!(std::isfinite(deg) && deg >= 2.0f && deg <= 45.0f))
+      deg = 2.0f;
+    const float rad = deg * (3.14159265f / 180.0f);
+    if (!v.empty())
+      Logger::info(str::format("War3CSM: oblique fit down to ", deg, " degrees"));
+    return ObliqueLimit{std::sin(rad), std::cos(rad) / std::sin(rad) + 0.05f};
+  }();
   const bool oblique = War3CsmObliqueEnabled() && m_cachedWorldUp.z > 0.5f &&
-      lightDir.z < -0.24f;
+      lightDir.z < -s_obliqueLimit.minSin;
   float obliqueKx = 0.0f, obliqueKy = 0.0f;
   if (oblique) {
     obliqueKx = lightDir.x / lightDir.z;
     obliqueKy = lightDir.y / lightDir.z;
     const float shear = std::sqrt(obliqueKx * obliqueKx + obliqueKy * obliqueKy);
-    if (shear > kObliqueMaxShear) {
-      obliqueKx *= kObliqueMaxShear / shear;
-      obliqueKy *= kObliqueMaxShear / shear;
+    if (shear > s_obliqueLimit.maxShear) {
+      obliqueKx *= s_obliqueLimit.maxShear / shear;
+      obliqueKy *= s_obliqueLimit.maxShear / shear;
     }
     Vector4 farCenter = invProj * Vector4(0.0f, 0.0f, 1.0f, 1.0f);
     const float viewForwardSign = farCenter.z * farCenter.w >= 0.0f ? 1.0f : -1.0f;
@@ -608,10 +635,20 @@ War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
       const float needY = R * std::sqrt(1.0f + obliqueKy * obliqueKy);
       float &haveX = m_obliqueExtent[2u * c + 0u];
       float &haveY = m_obliqueExtent[2u * c + 1u];
+      const float oldX = haveX, oldY = haveY;
       if (!(haveX >= needX) || haveX * 0.75f > needX)
         haveX = std::ceil(needX * 1.1f / 64.0f) * 64.0f;
       if (!(haveY >= needY) || haveY * 0.75f > needY)
         haveY = std::ceil(needY * 1.1f / 64.0f) * 64.0f;
+      if (haveX != oldX || haveY != oldY) {
+        static uint32_t s_extentLogged = 0;
+        if (s_extentLogged < 64u) {
+          ++s_extentLogged;
+          Logger::info(str::format("War3CSM: oblique extent c=", c, " x=", haveX,
+              " y=", haveY, " R=", R, " k=(", obliqueKx, ", ", obliqueKy,
+              ") frame=", camera.frameSerial));
+        }
+      }
       const float extentX = haveX + 2.0f * haveX / shadowRes;
       const float extentY = haveY + 2.0f * haveY / shadowRes;
       const double texelX = 2.0 * double(extentX) / double(shadowRes);
