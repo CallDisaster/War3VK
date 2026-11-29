@@ -18,6 +18,8 @@ W3 计划（`docs/plan/2026-11-29-w3-viewport-lighting.md`）的共享核心。A
 | `wlc_sun.h/.cpp` | 日夜太阳周期 `SunCycle`；按时刻的环境光 `ApplyTimeAmbient`；固定管线世界光照 `ComposeWorldLighting`；一帧的光 `ResolveFrameLight` | `war3_sun_cycle.h`、`war3_settings_resolver.cpp`、`war3_proxy_frame.cpp` SendWorldLighting、`d3d9_device.cpp` War3EffectiveLight0 |
 | `wlc_csm.h/.cpp` | 太阳的级联阴影 `CsmCalculator`（含地平面斜投影） | `d3d9_war3_csm.cpp` |
 | `wlc_receiver.h/.cpp` | 接收端 UBO（768 字节）及其打包 `PackReceiverUniform` | `d3d9_war3_shadow.cpp` War3ShadowReceiverPass::Run |
+| `wlc_caster.h/.cpp` | 投射物管线的深度偏移、地表深度偏移、远级联 Alpha 阈值、每次绘制的推常量 `PackCasterPush` | `d3d9_war3_shadow.cpp` 投射物管线与 CSM 绘制循环、`war3_shadow_alpha_cascade_contract.h` |
+| `shaders/` | 接收端全屏着色器、投射物片段着色器与遮罩、投射物顶点辅助，及预编译的 `spirv/*.spv` | `subprojects/war3fx/shaders/war3_shadow_receiver.frag`、`war3_shadow_caster_frag.frag`、`war3_shadow_caster_mask.frag`、`war3_shadow_caster_vert.vert` |
 
 与原实现的差别（都不改变结果）：
 
@@ -63,8 +65,71 @@ python -I src/war3_lighting_core/tests/build_equality_test.py <输出目录>
    - 用 `PackReceiverUniform` 填 UBO。M1 关点光、关 TAA，水面无效。
    - `farClearRaw` / `rawDepthQuantum` 按编辑器的深度格式填（D32F 清为 1.0）。
 
-## 尚未做（M1 后续）
+## 着色器（M1 第 2b 步）
 
-- 投射物与接收端的着色器和预编译 SPIR-V。原文件在 `subprojects/war3fx/shaders/`，用了 DXVK 的全局采样器数组（set 0 binding 0），要改成编辑器的绑定布局。
-- 投射物推常量的结构。
+### 来源与核对
+
+- `wlc_csm_receiver_body.glsl`、`wlc_shadow_caster_body.glsl`、`wlc_shadow_caster_bias.glsl`、`wlc_shadow_caster_interface.h` 由 `tests/port_shaders.py write` 从 WarVK 原文切出：
+  - 只换资源写法：DXVK 的全局采样器数组换成普通的组合图像采样器；
+  - 宿主分层接收端（`WARVK_HOST_LAYER_RECEIVER`）那段去掉。
+- `python -I tests/port_shaders.py check`：原文一改、生成文件对不上就报错。
+- 手写的只有各着色器的声明和接收端 `main`。`main` 逐句照抄 WarVK 关阴影 TAA 时的路径（DirectInline，游戏默认就是它），删掉点光、水面、TAA 和多数调试分支；这些分支不改变太阳阴影的结果。
+- `python -I tests/port_shaders.py spirv` 用 Vulkan SDK 的 glslangValidator（`--target-env vulkan1.3`，与 WarVK 相同）编出 `shaders/spirv/*.spv`，版本记在 `spirv/glslang_version.txt`。
+- 2026-11-29：五个 SPIR-V 都过了 `spirv-val --target-env vulkan1.3 --scalar-block-layout`。
+
+需要的设备特性：`scalarBlockLayout`（Vulkan 1.2 核心）。
+
+### 一帧的顺序
+
+1. **投射物：** 每级一层，画进 D32_SFLOAT 阴影图数组（默认 4 级、4096²）。
+2. **世界：** 地表、悬崖、模型，以及半透明的世界物体。
+3. **接收端：** 一遍全屏，读第 2 步的颜色与深度，输出乘过阴影的颜色。
+   - WarVK 把它放在 BeforeUi，排在其它 BeforeUi 特效之前。
+   - 编辑器放在世界画完之后、叠加线与界面之前。
+
+### 投射物
+
+- **画法（每级）：**
+  - 清成 1.0；视口 x 0、y H、宽 W、高 −H（D3D 式翻转，接收端算 uv 时翻回来）；深度 0..1。
+  - 深度测试与写入开，LESS_OR_EQUAL；深度夹紧开（depthClampEnable）；不剔除，正面 CCW。
+  - 深度偏移取 `CasterPipelineDepthBias(设置, 分辨率)`，默认常数 1.0、斜率 1.5、夹紧 0.001 × 4096/分辨率。
+- **推常量：** `PackCasterPush(csm, 级, 分辨率, draw)`（80 字节，`wlc_shadow_caster.glsl`）。
+  - 地表投射物（游戏的第 1 阶段地表，含悬崖）带 TERRAIN 标志，深度往远推 0.0008 × 4096/分辨率（NDC）。
+  - Alpha 测试的投射物带 ALPHA_TEST，阈值 = 绘制的 alphaRef（D3DRS_ALPHAREF/255）+ 远级联偏移（默认 0）。
+- **顶点着色器是编辑器自己的：** 包含 `wlc_shadow_caster_vertex.glsl`，用 `wlcCasterClip(世界位置)` 出裁剪坐标，并输出 `v_uv`（location 0）与 `v_surfaceCoord`（location 1，变换前的模型空间位置）。例子见 `wlc_shadow_caster_example.vert`。
+- **片段着色器：** 不透明的投射物不挂，保住提前深度测试；Alpha 测试的用 `wlc_shadow_caster.frag`。它只有 set 0 binding 0：漫反射贴图（sampler2D，采样器与画这张贴图时相同）。
+- **谁投影：**
+  - 投影：地表主体与悬崖；深度测试开着的世界物体，含树、装饰物、单位、建筑，深度写关着的也算。
+  - 不投影：只混合不做 Alpha 测试的层、加色层、粒子、条带、闪电、选择圈、水、天空、界面。
+- **地表遮罩：** 用 `wlc_shadow_caster_mask.frag`。WarVK 默认关，接收端 `u_viewportZ.z = 0`，编辑器 M1 不用画；binding 5 随便绑一张 2D 数组图。
+
+### 接收端绑定表（`wlc_sun_receiver.frag` + `wlc_fullscreen.vert`，set 0）
+
+| binding | 类型 | 内容 |
+|---|---|---|
+| 0 | uniform buffer（scalar, row_major，768 字节） | `PackReceiverUniform` 的结果 |
+| 1 | sampler2D | 世界画完的颜色（texelFetch，采样器随意） |
+| 2 | sampler2D | 世界的原始深度（texelFetch） |
+| 3 | sampler2DArray | 阴影图，NEAREST、CLAMP_TO_EDGE、不比较 |
+| 4 | sampler2DArrayShadow | 同一张阴影图，比较 LESS_OR_EQUAL；比较方式 1 用 LINEAR，0 和 2 用 NEAREST |
+| 5 | sampler2DArray | 地表遮罩（R8，每级一层）；遮罩关时绑任一 2D 数组图 |
+
+- **推常量** `uint p_shadowCompareMode`：
+  - D32_SFLOAT 支持线性过滤（SAMPLED_IMAGE_FILTER_LINEAR）时取 1；
+  - 否则取 2，着色器先比较 2×2 再插值；
+  - 0 只用于最近点过滤设置。
+- **特化常量：**
+  - `constant_id 0` 像素中心：WarVK 是 0（DXVK 已把视口偏半像素）；原生 Vulkan 取 0.5。
+  - `constant_id 1` 第 0 行是否 NDC y = +1：WarVK 是 true（D3D 方向）；投影没翻 y、视口也没翻时取 false。
+- **全屏三角形：** 画 3 个顶点，不用顶点缓冲。
+- **UBO 的填法：** `ReceiverFrame` 的矩阵用画这一帧世界的同一组 D3D 行矩阵（与给 `CsmCalculator` 的相同）。
+  - viewport = 视图的 (0, 0, 宽, 高)，minZ/maxZ = 0/1。
+  - `farClearRaw` = 1.0，`farClearKnown` = true；`rawDepthQuantum` 留默认。
+  - `terrainCasterMask` = false；不开 TAA，没有点光，水面无效。
+  - `ReceiverShadowSettings` 与 `WorldPcss` 用默认值，或按地图的 csm.setTuning。
+- **调试模式（`ReceiverShadowSettings::debugMode`）：** 1 = 级联着色，2 = 可见度，3 = 深度。
+
+## 尚未做
+
 - WarVK 宿主改用核心（第二步，本机负载降下来以后做）。
+- 着色器的 GPU 对照：同一组输入下核心与 WarVK 原着色器输出逐像素相同。现在靠文本相同保证，函数一字不差。

@@ -13,6 +13,9 @@
 #include "d3d9_war3_csm.h"
 #include "war3/effects/war3_sun_cycle.h"
 
+#include "war3/render/war3_shadow_alpha_cascade_contract.h"
+
+#include "../wlc_caster.h"
 #include "../wlc_csm.h"
 #include "../wlc_receiver.h"
 #include "../wlc_sun.h"
@@ -465,6 +468,64 @@ void TestReceiver() {
   Expect(texel.params3.w == 6.0f && texel.params4.z == 30.0f && texel.params6.w == 0.5f, "texel pcss model");
 }
 
+// ---- Casters ----------------------------------------------------------------
+// The far-cascade alpha bias against WarVK's header; the depth biases against
+// the expressions in d3d9_war3_shadow.cpp (DirectionalTerrainCasterDepthBias,
+// the caster pipeline's casterClamp), which live inside that file.
+
+void ExpectCaster(bool ok, const char* what) {
+  ++g_checked;
+  if (!ok) { std::printf("DIFF caster %s\n", what); ++g_failures; }
+}
+
+bool SameBits(float a, float b) { return std::memcmp(&a, &b, sizeof(float)) == 0; }
+
+void TestCaster() {
+  const float biases[] = {-1.0f, std::nanf(""), 0.0f, 0.1f, 0.25f, 0.3333f, 1.0f, 2.0f};
+  for (float bias : biases)
+    for (uint32_t count = 0; count <= 5u; ++count)
+      for (uint32_t cascade = 0; cascade <= 6u; ++cascade)
+        ExpectCaster(SameBits(dxvk::war3::render::ShadowAlphaRefBiasForCascade(bias, cascade, count),
+                              wl::CasterAlphaRefBias(bias, cascade, count)), "far alpha bias");
+  for (uint32_t res : {1u, 512u, 1024u, 2048u, 4096u, 8192u, 0u})
+    ExpectCaster(SameBits(wl::TerrainCasterDepthBias(res),
+                          0.0008f * (4096.0f / float(std::max<uint32_t>(res, 1u)))), "terrain depth bias");
+  const dxvk::War3ShadowSettings original;
+  const wl::CasterShadowSettings defaults;
+  ExpectCaster(defaults.casterDepthBias == original.casterDepthBias &&
+               defaults.casterSlopeBias == original.casterSlopeBias &&
+               defaults.casterBiasClamp == original.casterBiasClamp &&
+               defaults.alphaShadowFarAlphaRefBias == original.alphaShadowFarAlphaRefBias &&
+               defaults.alphaShadowHashed == original.alphaShadowHashed, "defaults");
+  const wl::CasterDepthBias pipeline = wl::CasterPipelineDepthBias(defaults, 2048u);
+  ExpectCaster(pipeline.enabled && pipeline.constant == 1.0f && pipeline.slope == 1.5f &&
+               SameBits(pipeline.clamp, 0.001f * (4096.0f / 2048.0f)), "pipeline bias");
+  wl::CasterShadowSettings off;
+  off.casterDepthBias = -1.0f;
+  off.casterSlopeBias = 0.0f;
+  ExpectCaster(!wl::CasterPipelineDepthBias(off, 4096u).enabled, "bias off");
+
+  wl::CsmData csm;
+  csm.cascadeCount = 3;
+  csm.cascades[2].lightViewProj[3] = wl::Vec4(4.0f, 5.0f, 6.0f, 1.0f);
+  wl::CasterDraw terrain;
+  terrain.terrain = true;
+  const wl::CasterPush t = wl::PackCasterPush(csm, 2, 2048u, terrain);
+  ExpectCaster(t.flags == wl::kCasterFlagTerrain && SameBits(t.terrainDepthBias, 0.0016f) && t.alphaRef == 0.0f &&
+               std::memcmp(&t.lightViewProj, &csm.cascades[2].lightViewProj, sizeof(wl::Mat4)) == 0, "terrain push");
+  wl::CasterDraw leaf;
+  leaf.alphaTested = true;
+  leaf.alphaRef = 0.75f;
+  wl::CasterShadowSettings options;
+  options.alphaShadowFarAlphaRefBias = 0.5f;
+  options.alphaShadowHashed = true;
+  const wl::CasterPush l = wl::PackCasterPush(csm, 2, 4096u, leaf, options);
+  ExpectCaster(l.flags == (wl::kCasterFlagAlphaTest | wl::kCasterFlagHashAlpha) && l.alphaRef == 1.0f &&
+               l.terrainDepthBias == 0.0f, "alpha push clamps");
+  const wl::CasterPush first = wl::PackCasterPush(csm, 0, 4096u, leaf, options);
+  ExpectCaster(first.alphaRef == 0.75f, "first cascade keeps the reference");
+}
+
 } // namespace
 
 int main() {
@@ -473,6 +534,7 @@ int main() {
   TestSunResolve();
   TestWorldLighting();
   TestReceiver();
+  TestCaster();
   std::printf("wlc equality: %ld checks, %d differences; csm frames %ld, oblique %ld, z0 moves %ld "
               "(oblique=%s dist=%s minDeg=%s)\n", g_checked, g_failures, g_csmFrames, g_obliqueFrames, g_z0Moves,
               std::getenv("WARVK_CSM_OBLIQUE") ? std::getenv("WARVK_CSM_OBLIQUE") : "default",
