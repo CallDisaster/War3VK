@@ -56,7 +56,9 @@ python -I src/war3_lighting_core/tests/build_equality_test.py <输出目录>
    - 地表格式 2 和模型用的 `War3RenderEnvironmentV2` 这样填：
      - towardLight = −sunDirection；
      - lightColor = sunColor；
-     - ambientColor = D3DRS_AMBIENT + sunAmbient。环境光覆盖开着时，D3DRS_AMBIENT 取 `ambientColor` 按 8 位量化后的值；否则取地图在这个时刻自己的环境光。
+     - ambientColor = D3DRS_AMBIENT + 光源 0 的环境光，按 `world.sunMode` 分两种：
+       - **太阳开着（sunMode 2）：** 光源 0 的环境光就是 `sunAmbient`。D3DRS_AMBIENT 在环境光覆盖开着时取 `ambientColor` 按 8 位量化后的值，关着时取 0。1.27a 自己从不设 D3DRS_AMBIENT，见下面的实测。这种情况下地表与模型相同。
+       - **太阳关着（sunMode 1）：** 直射为 0，光源 0 只剩游戏自己设的环境光，也就是地图昼夜模型在这个时刻的环境光。地表用地形昼夜模型的，模型用单位昼夜模型的，因为游戏每一遍各设一次光源 0。D3DRS_AMBIENT 的取法同上。
 2. **阴影级联：**
    - 每个视口持有一个 `CsmCalculator`。
    - 每帧传入：相机的 D3D 行矩阵及其逆、递增的帧号、`sun.direction`（阴影的方向，不是打光的方向）。
@@ -101,7 +103,33 @@ python -I src/war3_lighting_core/tests/build_equality_test.py <输出目录>
 - **谁投影：**
   - 投影：地表主体与悬崖；深度测试开着的世界物体，含树、装饰物、单位、建筑，深度写关着的也算。
   - 不投影：只混合不做 Alpha 测试的层、加色层、粒子、条带、闪电、选择圈、水、天空、界面。
+  - 1.27a 的模型层（见下面的实测）：
+    - 透明层（Transparent）：Alpha 测试的阈值是 192/255。
+    - 混合层（Blend）：也开着 Alpha 测试，阈值 4/255，所以 WarVK 让它投影，阈值取 4/255。
 - **地表遮罩：** 用 `wlc_shadow_caster_mask.frag`。WarVK 默认关，接收端 `u_viewportZ.z = 0`，编辑器 M1 不用画；binding 5 随便绑一张 2D 数组图。
+
+### 1.27a 的固定管线状态（2026-11-30 沙盒实测）
+
+Lost Temple 一局，`WARVK_D3D9_UNIT_LIGHT_PROBE=1` 记下每种贴图与状态组合的第一次绘制，读的是游戏自己设的值，WarVK 改写之前。
+
+- **模型层：**
+
+  | 层 | 混合 | Alpha 测试 | 深度写 |
+  |---|---|---|---|
+  | 不透明（None） | 关 | 关 | 开 |
+  | 透明（Transparent） | SRCALPHA / INVSRCALPHA | ≥ 192/255 | 开 |
+  | 混合（Blend） | SRCALPHA / INVSRCALPHA | ≥ 4/255 | 关 |
+
+  - 第 0 级的 ALPHAOP 是 MODULATE（贴图 × 漫反射），所以 Alpha 测试比的是贴图 alpha 乘漫反射 alpha。
+  - 层 alpha 与 GEOA 应该在漫反射 alpha 里。这一局没遇到不为 1 的层，这一点还没实测。
+- **地表（阶段 1、2、19 的绘制）：**
+  - 固定管线打光：LIGHTING 开，光源 0 是方向光。
+  - 阶段 1、2 的材质漫反射与环境都是白色，取自材质；阶段 19 取自顶点颜色。
+  - 混合的地表绘制同样开着 Alpha 测试，阈值 4/255。
+- **环境光：**
+  - D3DRS_AMBIENT 所有绘制都是 0。
+  - 昼夜的环境光放在光源 0 的 Ambient 里，地表与模型各设一次。当时地表是 (0.168, 0.168, 0.195)，模型是 (0.252, 0.252, 0.293)，漫反射两者都是 1.29。
+  - 所以 WarVK 太阳开着时，光源 0 被整个换掉，地表与模型的光照相同；太阳关着时只清直射，各自的昼夜环境光留着。
 
 ### 接收端绑定表（`wlc_sun_receiver.frag` + `wlc_fullscreen.vert`，set 0）
 

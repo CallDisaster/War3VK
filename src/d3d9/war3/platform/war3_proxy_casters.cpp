@@ -545,8 +545,9 @@ void ProbeDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts, int st
 
 
 // Sandbox probe (WARVK_D3D9_UNIT_LIGHT_PROBE=1): how the game lights the world
-// objects' draws, one line per texture and state, and what the world lighting
-// sends instead. Proxy mode knows no unit type, so the map shows one unit.
+// objects' and the terrain's draws, one line per texture and state (alpha test
+// and its reference included), and what the world lighting sends instead.
+// Proxy mode knows no unit type, so the map shows one unit.
 struct UnitLightProbe {
   bool on = false;
   War3DirectionalLightSettings sun{};
@@ -564,9 +565,9 @@ UnitLightProbe& LightProbe() {
 void ProbeUnitLight(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts, int stage, Category category,
                     War3BatchTag tag) {
   static uint32_t logged = 0u;
-  static std::array<uint64_t, 64> seen{};
+  static std::array<uint64_t, 192> seen{};
   static uint32_t seenCount = 0u;
-  if (logged >= 64u || c.frame < 600u)
+  if (logged >= 160u || c.frame < 600u)
     return;
   IDirect3DBaseTexture9* texture = nullptr;
   device->GetTexture(0, &texture);
@@ -575,7 +576,9 @@ void ProbeUnitLight(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts, i
   const DWORD lighting = RenderStateOf(device, D3DRS_LIGHTING);
   const DWORD blend = RenderStateOf(device, D3DRS_ALPHABLENDENABLE);
   const DWORD src = RenderStateOf(device, D3DRS_SRCBLEND), dst = RenderStateOf(device, D3DRS_DESTBLEND);
+  const DWORD alphaTest = RenderStateOf(device, D3DRS_ALPHATESTENABLE);
   const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(texture)) ^ (uint64_t(lighting) << 40) ^
+                       (uint64_t(alphaTest != 0) << 41) ^ (uint64_t(category == Category::Terrain) << 42) ^
                        (uint64_t(blend) << 44) ^ (uint64_t(src) << 48) ^ (uint64_t(dst) << 56) ^
                        (uint64_t(uint32_t(stage + 1) & 0xffu) << 32);
   for (uint32_t i = 0; i < seenCount; ++i)
@@ -608,7 +611,8 @@ void ProbeUnitLight(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts, i
       "WarVK unit light probe: frame=", c.frame, " tag=", int(tag), " stage=", stage,
       " cat=", uint32_t(category), " tris=", facts.primitiveCount, " tex=", texture != nullptr ? 1 : 0,
       " light=", lighting, " l0=", l0, " blend=", blend, ":", src, ">", dst,
-      " atest=", RenderStateOf(device, D3DRS_ALPHATESTENABLE), " zw=", RenderStateOf(device, D3DRS_ZWRITEENABLE),
+      " atest=", alphaTest, " aref=", RenderStateOf(device, D3DRS_ALPHAREF),
+      " afunc=", RenderStateOf(device, D3DRS_ALPHAFUNC), " zw=", RenderStateOf(device, D3DRS_ZWRITEENABLE),
       " colorVertex=", RenderStateOf(device, D3DRS_COLORVERTEX),
       " src d/a/e/s=", RenderStateOf(device, D3DRS_DIFFUSEMATERIALSOURCE), "/",
       RenderStateOf(device, D3DRS_AMBIENTMATERIALSOURCE), "/", RenderStateOf(device, D3DRS_EMISSIVEMATERIALSOURCE),
@@ -719,7 +723,7 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   // ZWRITE=0 and 2 triangles per 4 vertices) are never misclassified as water.
   if (War3RenderState::IsWaterRendering() && IsWaterDraw(device, facts))
     return SendWater(device, facts);
-  if (category == Category::WorldObject && LightProbe().on)
+  if ((category == Category::WorldObject || category == Category::Terrain) && LightProbe().on)
     ProbeUnitLight(device, facts, stage, category, tag);
 
   const render::ShadowProducerPolicyContext policy = { stage, tag, execTag, semantic.tag, false };
