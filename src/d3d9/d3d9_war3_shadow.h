@@ -8,6 +8,7 @@
 #include "war3/render/war3_outline_mask_layout.h"
 #include "war3/render/war3_gpu_workload_governor.h"
 #include "war3/render/war3_point_shadow_cpu_plan.h"
+#include "war3/render/war3_point_shadow_slots.h"
 #include "war3/render/war3_tracked_vk_pipeline.h"
 #include "war3/render/war3_owned_image_layout.h"
 
@@ -1067,6 +1068,14 @@ namespace dxvk {
         bool m_hasPointLights = false;
         bool m_pointShadowEnabled = false;
         Vector4 m_pointLightCameraPos = Vector4(0.0f, 0.0f, 0.0f, 1.0f);
+        // Cube owners kept across frames, handed over with fades
+        // (war3_point_shadow_slots.h). The weight scales each cube light's
+        // shadow strength in the receiver; 1 outside a hand-over.
+        war3::render::War3PointShadowSlots m_pointShadowSlots;
+        std::array<float, kMaxPointShadowLights> m_pointShadowSlotWeight = {
+            1.0f, 1.0f, 1.0f, 1.0f};
+        std::chrono::steady_clock::time_point m_pointShadowSlotClock = {};
+        bool m_pointShadowSlotClockValid = false;
         // 点光阴影时序复用状态：仅当 light/caster 签名稳定时隔帧跳过 cube 重渲。
         uint64_t m_pointShadowContentSignature = 0;
         // Generation of the immutable light snapshot that produced the
@@ -1363,6 +1372,14 @@ namespace dxvk {
             const War3PointShadowCpuPlanInput& input,
             const War3PointLightFrameSnapshot& lightSnapshot,
             const std::vector<const War3ShadowCasterDraw*>* replayDraws);
+        /**
+         * @brief Puts this frame's cube owners first in the snapshot and sets
+         * m_pointShadowSlotWeight (war3_point_shadow_slots.h).
+         */
+        void assignPointShadowSlots(
+            War3PointLightFrameSnapshot& snapshot,
+            const Vector4& cameraPos,
+            const War3RenderSettings& settings);
           void renderPointShadow(const Rc<DxvkCommandList>& ctx,
                                  const War3PipelineInput& input,
                                  const War3PointLightFrameSnapshot& lightSnapshot,

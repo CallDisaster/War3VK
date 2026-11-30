@@ -7429,6 +7429,135 @@ uint32_t ResolvePointShadowCapacity(uint32_t resolution,
                                                         kMaxShadowLights)));
 }
 
+// Cube hand-over (war3_point_shadow_slots.h). Host-only knobs:
+// DXVK_WAR3_POINT_SHADOW_HANDOVER_MS, each fade, default 350, 0 = swap at once;
+// DXVK_WAR3_POINT_SHADOW_HOLD_RATIO, default 1.25, 1 = no hold.
+// 0 and 1 together give the old per-frame ranking.
+static const war3::render::War3PointShadowSlotConfig& PointShadowSlotConfig() {
+  static const war3::render::War3PointShadowSlotConfig config = [] {
+    war3::render::War3PointShadowSlotConfig result;
+    const std::string fade =
+        env::getEnvVar("DXVK_WAR3_POINT_SHADOW_HANDOVER_MS");
+    if (!fade.empty()) {
+      const double ms = std::strtod(fade.c_str(), nullptr);
+      if (std::isfinite(ms))
+        result.fadeSeconds = std::clamp(ms, 0.0, 5000.0) / 1000.0;
+    }
+    const std::string hold =
+        env::getEnvVar("DXVK_WAR3_POINT_SHADOW_HOLD_RATIO");
+    if (!hold.empty()) {
+      const double ratio = std::strtod(hold.c_str(), nullptr);
+      if (std::isfinite(ratio))
+        result.holdRatio = std::clamp(ratio, 1.0, 16.0);
+    }
+    Logger::info(str::format("War3PointShadow: cube hand-over fade ",
+                             result.fadeSeconds * 1000.0, " ms, hold ratio ",
+                             result.holdRatio));
+    return result;
+  }();
+  return config;
+}
+
+void War3ShadowReceiverPass::assignPointShadowSlots(
+    War3PointLightFrameSnapshot &snapshot, const Vector4 &cameraPos,
+    const War3RenderSettings &settings) {
+  m_pointShadowSlotWeight.fill(1.0f);
+  const auto now = std::chrono::steady_clock::now();
+  const double dt = m_pointShadowSlotClockValid
+      ? std::chrono::duration<double>(now - m_pointShadowSlotClock).count()
+      : 0.0;
+  m_pointShadowSlotClock = now;
+  m_pointShadowSlotClockValid = true;
+  if (!settings.shadows.pointLightsEnabled ||
+      !settings.shadows.pointShadowEnabled ||
+      settings.shadows.pointShadowMaxLights == 0u || !snapshot.hasAny) {
+    m_pointShadowSlots.reset();
+    return;
+  }
+  // The same cube count preparePointShadowCpuPlan will use.
+  const uint32_t capacity = ResolvePointShadowCapacity(
+      std::clamp<uint32_t>(settings.shadows.pointShadowResolution, 128u,
+                           2048u),
+      std::clamp<uint32_t>(settings.shadows.pointShadowMaxLights, 1u,
+                           kMaxPointShadowLights));
+
+  constexpr uint32_t kLights = War3PointLightFrameSnapshot::kMaxLights;
+  const uint32_t count = std::min<uint32_t>(snapshot.count, kLights);
+  std::array<war3::render::War3PointShadowSlotCandidate, kLights> casters = {};
+  std::array<bool, kLights> casts = {};
+  uint32_t casterCount = 0u;
+  for (uint32_t i = 0u; i < count; ++i) {
+    const War3PointLight &light = snapshot.lights[i];
+    // The manager's own caster test (BuildSnapshotLocked).
+    casts[i] = light.params.x > 1e-4f;
+    if (casts[i]) {
+      casters[casterCount].id = light.id;
+      casters[casterCount].score =
+          War3LightManager::Importance(light, cameraPos);
+      ++casterCount;
+    }
+  }
+  m_pointShadowSlots.update(casters.data(), casterCount, capacity, dt,
+                            PointShadowSlotConfig());
+
+  // DXVK_WAR3_POINT_SHADOW_HANDOVER_LOG=1: one host-log line per frame while
+  // a cube is changing hands (owners changed or a weight between 0 and 1).
+  static const bool handoverLog =
+      env::getEnvVar("DXVK_WAR3_POINT_SHADOW_HANDOVER_LOG") == "1";
+  if (handoverLog) {
+    static auto logStart = now;
+    static std::string lastOwners;
+    std::string owners;
+    bool fading = false;
+    for (uint32_t s = 0u; s < m_pointShadowSlots.slotCount(); ++s) {
+      const auto &slot = m_pointShadowSlots.slot(s);
+      owners += str::format(" ", slot.id);
+      fading = fading || (slot.weight > 0.0f && slot.weight < 1.0f) ||
+          slot.leaving;
+    }
+    if (fading || owners != lastOwners) {
+      std::string line = str::format(
+          "War3PointShadow handover t=",
+          std::chrono::duration<double>(now - logStart).count(),
+          " casters=", casterCount, " cubes=", capacity);
+      for (uint32_t s = 0u; s < m_pointShadowSlots.slotCount(); ++s) {
+        const auto &slot = m_pointShadowSlots.slot(s);
+        line += str::format(" [", slot.id, " w=", slot.weight,
+                            slot.leaving ? " out]" : "]");
+      }
+      Logger::info(line);
+    }
+    lastOwners = owners;
+  }
+
+  // Cube owners first in cube order, then the other casters, then the other
+  // lights, each in the manager's order. The shadow prefix length, serial and
+  // generation stay the manager's.
+  War3PointLightFrameSnapshot ordered = snapshot;
+  ordered.count = 0u;
+  std::array<bool, kLights> placed = {};
+  for (uint32_t s = 0u; s < m_pointShadowSlots.slotCount(); ++s) {
+    const auto &slot = m_pointShadowSlots.slot(s);
+    for (uint32_t i = 0u; i < count; ++i) {
+      if (placed[i] || !casts[i] || snapshot.lights[i].id != slot.id)
+        continue;
+      m_pointShadowSlotWeight[ordered.count] = slot.weight;
+      ordered.lights[ordered.count++] = snapshot.lights[i];
+      placed[i] = true;
+      break;
+    }
+  }
+  for (const bool casterPass : {true, false}) {
+    for (uint32_t i = 0u; i < count; ++i) {
+      if (placed[i] || casts[i] != casterPass)
+        continue;
+      ordered.lights[ordered.count++] = snapshot.lights[i];
+      placed[i] = true;
+    }
+  }
+  snapshot = ordered;
+}
+
 // 点光 Cube Shadow CPU 计划：签名 / face budget / range+face caster 列表。
 // 可在 worker 线程执行；禁止触碰 GPU 命令与 Vulkan 资源。
 bool War3ShadowReceiverPass::preparePointShadowCpuPlan(
@@ -9113,8 +9242,11 @@ void War3ShadowReceiverPass::drawReceiver(const Rc<DxvkCommandList> &ctx,
     pointShadowUbo.lights[i].lightPos = m_pointShadowData[i].lightPos;
     pointShadowUbo.lights[i].bias = m_pointShadowBias;
     pointShadowUbo.lights[i].enabled = ready ? 1.0f : 0.0f;
+    // The hand-over weight fades a cube's shadow out before the cube changes
+    // owner and in after (assignPointShadowSlots).
     pointShadowUbo.lights[i].shadowIntensity =
-        ready ? std::clamp(m_pointShadowData[i].shadowIntensity, 0.0f, 1.0f)
+        ready ? std::clamp(m_pointShadowData[i].shadowIntensity, 0.0f, 1.0f) *
+                    std::clamp(m_pointShadowSlotWeight[i], 0.0f, 1.0f)
               : 0.0f;
   }
 
@@ -11027,11 +11159,16 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
   }
   const Vector4 pointLightCameraPosForFrame = m_pointLightCameraPos;
   War3PointLightFrameSnapshot pointLightSnapshot = {};
+  m_pointShadowSlotWeight.fill(1.0f);
   if (input.nativeLightCount && input.nativeLightBaselines[0]) {
     pointLightSnapshot = input.nativeLightSnapshot;
   } else if (m_pointLightsEnabled && War3LightManager::Instance().HasActiveLights()) {
     pointLightSnapshot = War3LightManager::Instance().GetFrameSnapshot(
         input.frameSerial, pointLightCameraPosForFrame);
+    // Cube owners persist across frames and hand over with fades, so a light
+    // that loses its cube no longer jumps to unshadowed in one frame.
+    assignPointShadowSlots(pointLightSnapshot, pointLightCameraPosForFrame,
+                           mutableSettings);
   }
   // Freeze direct-light ordering and point-shadow ordering to the exact same
   // manager generation for the full pass. Manager writes become visible on the

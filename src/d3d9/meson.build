@@ -1704,6 +1704,19 @@ test(
   timeout : 30,
 )
 
+# Header-only cube ownership across frames: hold ratio and hand-over fades.
+war3_point_shadow_slots_test = executable(
+  'war3_point_shadow_slots_test',
+  [ 'war3/render/tests/war3_point_shadow_slots_test.cpp' ],
+  include_directories : [ dxvk_include_path ],
+  install             : false,
+)
+test(
+  'war3_point_shadow_slots',
+  war3_point_shadow_slots_test,
+  timeout : 30,
+)
+
 # CPU-only local-medium manager test. It validates finite input bounds,
 # normalized shape transforms, immutable frame snapshots and map-reset
 # lifetime without constructing a D3D9 device or any GPU resource.

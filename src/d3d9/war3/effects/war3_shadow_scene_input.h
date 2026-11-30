@@ -794,6 +794,16 @@ inline constexpr uint32_t ShadowPassModules =
 // record leaves it empty. The manager changes only when the lights differ from
 // what it holds, as the game changes it only when a light does: the pass keys
 // what it keeps of earlier frames on the manager's generation and light ids.
+//
+// The record lists the game's active lights in creation order, without ids.
+// A light that moved or changed keeps its id here, so what the pass keeps per
+// light (which light owns a cube shadow, war3_point_shadow_slots.h) survives
+// the change. Until 2026-12-01 every change cleared and re-created all lights
+// with new ids, and a cube changed owner without its hand-over fade.
+// Same count: update each changed light in place. More lights: the held ones
+// must be the record's first entries, unchanged; the rest are new. Fewer
+// lights: what remains must be the held lights in order, unchanged; the others
+// are removed. Anything else clears and re-creates, as before.
 inline bool SamePointLight(const War3PointLight& held, const scene::PointLight& wanted) {
   return held.active && held.position.x == wanted.position[0] && held.position.y == wanted.position[1]
       && held.position.z == wanted.position[2] && held.position.w == std::max(1.0f, wanted.range)
@@ -811,12 +821,47 @@ inline void ApplyPointLights(const scene::ShadowPacket& packet) {
     same = SamePointLight(held[i], wanted.lights[i]);
   if (same)
     return;
-  manager.ClearLights();
-  for (uint32_t i = 0; i < wanted.count; ++i) {
-    const scene::PointLight& l = wanted.lights[i];
+  const auto add = [&](const scene::PointLight& l) {
     manager.AddPointLight(l.position[0], l.position[1], l.position[2], l.range,
         l.color[0], l.color[1], l.color[2], l.intensity, l.shadowIntensity);
+  };
+  if (held.size() == wanted.count) {
+    bool updated = true;
+    for (uint32_t i = 0; updated && i < wanted.count; ++i) {
+      const scene::PointLight& l = wanted.lights[i];
+      if (!SamePointLight(held[i], l))
+        updated = manager.UpdatePointLightEx(held[i].id, l.position[0], l.position[1], l.position[2],
+            l.range, l.color[0], l.color[1], l.color[2], l.intensity, l.shadowIntensity);
+    }
+    if (updated)
+      return;
+  } else if (held.size() < wanted.count) {
+    bool prefix = true;
+    for (uint32_t i = 0; prefix && i < held.size(); ++i)
+      prefix = SamePointLight(held[i], wanted.lights[i]);
+    if (prefix) {
+      for (uint32_t i = uint32_t(held.size()); i < wanted.count; ++i)
+        add(wanted.lights[i]);
+      return;
+    }
+  } else {
+    std::vector<int32_t> gone;
+    uint32_t j = 0;
+    for (const War3PointLight& light : held) {
+      if (j < wanted.count && SamePointLight(light, wanted.lights[j]))
+        ++j;
+      else
+        gone.push_back(light.id);
+    }
+    if (j == wanted.count) {
+      for (int32_t id : gone)
+        manager.RemovePointLight(id);
+      return;
+    }
   }
+  manager.ClearLights();
+  for (uint32_t i = 0; i < wanted.count; ++i)
+    add(wanted.lights[i]);
 }
 
 // ---- the unit outline's objects -------------------------------------------------

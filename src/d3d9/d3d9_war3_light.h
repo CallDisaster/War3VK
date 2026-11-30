@@ -309,6 +309,15 @@ public:
     return m_snapshot;
   }
 
+  /**
+   * @brief The ranking score BuildSnapshotLocked sorts by, for consumers that
+   * keep their own order across frames (cube-shadow ownership).
+   */
+  static double Importance(const War3PointLight& light,
+                           const Vector4& cameraPos) {
+    return LightImportance(light, cameraPos);
+  }
+
 private:
   War3LightManager() = default;
 
