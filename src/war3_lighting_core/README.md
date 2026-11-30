@@ -171,10 +171,11 @@ Lost Temple 一局，`WARVK_D3D9_UNIT_LIGHT_PROBE=1` 记下每种贴图与状态
 
 地图用 `pointLight.*` 命令建灯，规则见 `war3_japi_v1.cpp` 的各条 PointLight 处理：
 
-- create(x, y, z, range, r, g, b, intensity)：range ≤ 0、颜色分量为负或非有限、intensity 为负，整条拒绝。存下的 range 是 max(1, range)，shadowIntensity 初值 0。最多同时 16 盏。
-- setShadowEnabled 把 shadowIntensity 设为 1 或 0；setEnabled 开关灯（关掉的灯留在表里，不画）。
-- setShadowConfig(id, 分辨率, 偏移)：分辨率是 128..2048 的 2 的幂，偏移 0..10。它设全局的分辨率和偏移，并打开 `pointLightsEnabled` 与 `pointShadowEnabled`，没有命令能关回去。
-- 两个开关默认都关：地图没调过 setShadowConfig 的话，游戏里一盏灯都不画。`pointShadowMaxLights` 是 1，没有命令能改。
+- create(x, y, z, range, r, g, b, intensity)：range ≤ 0、颜色分量为负或非有限、intensity 为负，整条拒绝。存下的 range 是 max(1, range)，shadowIntensity 初值 0。最多同时 16 盏。**建灯成功就打开 `pointLightsEnabled`**（`war3_shader_api.cpp` 的 AddPointLight），所以地图只要建过一盏灯，游戏里就画点光。
+- setShadowEnabled 把 shadowIntensity 设为 1 或 0；设为 1 时同时打开 `pointLightsEnabled` 与 `pointShadowEnabled`（SetPointLightShadowIntensity）。setEnabled 开关单盏灯（关掉的灯留在表里，不画）。
+- setShadowConfig(id, 分辨率, 偏移)：分辨率是 128..2048 的 2 的幂，偏移 0..10。它设全局的分辨率和偏移，也打开这两个开关。不调它，阴影就用默认的 1024 和 0.05。
+- 两个开关默认都关，打开后没有命令能关回去。`pointShadowMaxLights` 是 1，没有命令能改。
+- 2026-11-30 更正：此前这里写成“只有 setShadowConfig 打开两个开关、没调过就一盏灯都不画”，是错的，沙盒里只建灯不调它的地图照样画灯。
 - 公开 id 由全进程一个计数器发，从 1 开始，只在创建成功时加一。天气、点光、局部雾、闪电共用这个计数器，id 永不复用。
 
 ### 一帧的顺序

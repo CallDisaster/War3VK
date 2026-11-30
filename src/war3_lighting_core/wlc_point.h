@@ -58,9 +58,11 @@ struct PointLightList {
 // Inactive, non-finite, black, zero-intensity and zero-range lights drop out.
 PointLightList RankPointLights(const PointLight* lights, std::uint32_t count, const Vec4& cameraPosition);
 
-// The point-light fields of War3ShadowSettings, with their defaults. Only
-// pointLight.setShadowConfig(id, resolution, bias) changes them in a map: it
-// sets the resolution and bias and turns both switches on, for good.
+// The point-light fields of War3ShadowSettings, with their defaults. In a map,
+// a successful pointLight.create turns pointLightsEnabled on;
+// pointLight.setShadowEnabled(id, true) turns both switches on;
+// pointLight.setShadowConfig(id, resolution, bias) sets the resolution and bias
+// and turns both on. Nothing turns them off again.
 struct PointShadowSettings {
   bool pointLightsEnabled = false;
   bool pointShadowEnabled = false;
