@@ -10505,7 +10505,14 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
       strengthToMilli(settings->shadows.strength);
   setReceiverRunEntryFlags(true, shadowsEnabled, outlineEnabled, false, false,
                            false, false, false, false, false, false, false);
-  if (!shadowsEnabled && !outlineEnabled) {
+  // Point lights are drawn by this pass too, and the pipeline runs it for them
+  // alone. Leaving here whenever the CSM and the outline were both off also
+  // dropped every point light (W3 M2 finding, 2026-11-30).
+  const bool pointLightsWanted =
+      settings->shadows.pointLightsEnabled &&
+      (input.nativeLightCount != 0 ||
+       War3LightManager::Instance().HasActiveLights());
+  if (!shadowsEnabled && !outlineEnabled && !pointLightsWanted) {
     reconciliation.receiverRunEarlyReturnReason =
         static_cast<uint32_t>(
             ReceiverRunEarlyReturnReason::ShadowsAndOutlineDisabled);
