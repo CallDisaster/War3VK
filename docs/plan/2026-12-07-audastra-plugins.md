@@ -566,3 +566,33 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 
 **设置档：** `war3-map-mcp` 也接受 `--settings-profile`，统一走 `OpenEditorSettings(profile)`。单独提交。
 
+
+## 16. P2 验收（12-08）
+
+**分支 `plugins-p2`**，基于 5ce2f8f2，6 个提交：f4cc189e（独立 MCP 认 `--settings-profile`）、4ea26b13（脚本段缓存，"不存在"和"停用"分开）、6ca8ca8b、a1ff1911（钉缓存金哈希）、325bea9d、a972bb09（关闭版测试）。我已同意快进推到 main。
+
+**我自己核对的**（证据在 `D:/tmp/claude-work/p0acc/p2*`，用自己的脚本）：
+- p2s1 和 p2s2 的 26 个输出整文件相同；不带 WarVK 的 17 个和 p1bs1 相同。
+- g8a、g8b、g8c 的 b、c 步只多 `audastra/warvk/script-sections.json` 一个成员，a 步和 P1b 相同。
+- (listfile) 23 → 24 行，只多这一行，原顺序不变；两边都没有 (attributes)，所以 §15 里"条目 +1"那条不适用。
+- 缓存字节就是键排序、缩进 1、LF、末尾换行的规范写法；`plugin_version` 为 builtin。
+- 关闭版：17 个输出和开启版相同；没缓存的旧图 a 步允许，b、c 步以 `PLUGIN_SCRIPT_SECTION_UNAVAILABLE` 拒绝；接口快照和 p1boff 相同，只差界面入口里 warvk 的 built/disabled。
+- 地形提醒：关闭版给 `PLUGIN_SCRIPT_CACHE_INPUT_CHANGED`，缓存不动，war3map.j 只差云海那一行，插回的是缓存里的旧值。
+
+**和 §15 的出入（接受）：**
+- 缓存成员总是随脚本输入一起捕获，所以插件在时，带缓存的图的捕获快照也包含它。但它登记为不影响脚本，重建判定（MapScriptRebuild 看 AffectsScript）不受影响。
+- 不改直接另存是原样复制，不补缓存。没缓存的旧图只在要重建脚本时被拒。
+- 遇到不合法的 UTF-8：不写缓存，给警告，删掉旧缓存（`PLUGIN_SCRIPT_CACHE_NOT_UTF8`）。
+
+**报告要更正的两处**（不挡推送）：
+- 第一轮 w 步，同一条压低命令，关闭版压下的深度正好是开启版的两倍，wpm 也只有关闭版改了。两边脚本相同。原因待查；如果是地形工具本身不确定，另开分支。
+- 带缓存的几轮里，b 步的导入都失败了（输入图已有那个导入），所以关闭版缓存轮没覆盖导入。
+
+**P2.1 加固**（单独提交，我审过再推）：
+- 插件不在、目标是 Lua 时，缓存里只要有非空锚点就拒绝。Lua 生成不走锚点，现在会静默丢掉。
+- 缓存段的 inputs 必须覆盖本编辑器登记的同 id 段的全部输入；缓存里出现没登记的段 id 也拒绝。现在 inputs 为空的缓存会跳过 warvk.ini 核对。
+
+**留给 P3：**
+- 外部插件不在时，登记表里没有它的段，要扫描 `audastra\<id>\script-sections.json` 才能发现；
+- 各插件之间分配警告名额；
+- 更新说明里写明诊断来源改成 `plugin:<id>/…`。
