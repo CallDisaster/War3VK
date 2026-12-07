@@ -488,3 +488,43 @@ Sonne 在 P2 之后开始。到那时，WarVK 已经是一个可以单独安装�
 - g6：P2 时在私有 YDWE 副本上补"保存成功"这条路。
 - g4 HLua、LNI、g2：作为缺口记下。
 
+## 14. P1b 验收与 P2 范围（12-08）
+
+**P1 状态：** 已推到远端 main 9b16b7fe，content-scan 47867389535 通过。
+
+**P1b 内容：** 本地分支 `plugins-p1b`，接在 9b16b7fe 上，共四个提交：
+
+| 提交 | 内容 |
+|---|---|
+| bda4a505 | 核心的 `MapData::TerrainGround` |
+| 8a9adcc6 | 回执警告分两组：编辑器白名单和插件各 32 条，超出的写进 `warnings_omitted` |
+| 211544a0 | `PluginEntriesShown(id)` 收掉全部 16 处判断；界面贡献登记 `UiSlot`（6 种槽位，WarVK 登记 7 项）；设置 `plugins/disabled` 和 `--disable-plugin`；只读的 `--dump-ui-contributions` |
+| 5ce2f8f2 | 只改一行注释 |
+
+**我的复核：**
+
+- 数据路径（ScriptBuild、Services、脚本段、自有成员）不看开关。
+- 下面三组的 26 个输出逐字节相同：
+  - P1 对 P1b；
+  - P1b 两轮之间；
+  - 停用 warvk 对"启用但跳过 WarVK 编辑"。
+- 停用 warvk 后：GUI 工具少 12 个（`map_warvk_*`、`map_test_prepare_warvk_link`、8 个 `world_surface_material_*`），独立进程少 `install_generated_warvk_module`，命令和设置键不变，界面导出只有 shown 和 disabled 不同。
+
+**决定：** 同意推送。
+
+**P2 范围：**
+
+1. **"停用"和"不存在"分开：**
+   - 停用 = 构建里带着这个插件，用户关掉了。数据路径照跑，缓存照写。
+   - 不存在 = 编译关闭，或没装插件包。这时才走脚本段缓存。
+2. **缓存成员 `audastra\warvk\script-sections.json`：** 按锚点记下生成的文本和依赖输入的哈希。依赖输入是 warvk.ini，有云海时还有地形地面。
+   - 插件存在时每次保存都写这个成员。验收只允许 WarVK 图多出它，其他逐字节相同。
+   - 插件不存在、有缓存：原样插回，war3map.j 要和插件存在时完全相同。
+   - 插件不存在、输入变了：只给警告，带 plugin=warvk。
+   - 插件不存在、没有缓存、又要重建脚本：拒绝保存。用 P2 之前存的 g8a 测：a 步允许，b 步被拒。
+3. **编译关闭版快照：** 在 claude 槽原地切 OFF，和 p1boff 比；地图跑三种情况。
+4. **g6：** 在私有 YDWE 副本上补"保存成功"这条路。
+5. **设置档：** 查独立进程和编辑器读的是不是同一个设置档里的 `plugins/disabled`。
+
+**留到 P3：** 插件警告在插件之间分配名额。
+
