@@ -381,7 +381,7 @@ Sonne 在 P2 之后开始。到那时，WarVK 已经是一个可以单独安装�
    - WarVK 的旧名通过 `legacy` 保留。
 5. **第 8 组地图：已放到测试机 `C:\Audastra\warvk-plugin-p0\maps`，附 README 和 SHA256SUMS。**
    - 三张图都用 Audastra-Pre 0.5.14（8a087bf2）的 `archive-member-add` 写入，`script-build` 都能通过：
-     - `g8a_warvk_full`：Echo Isles 加 materials.ini（含 4 张 PNG），warvk.ini 里每个键都有。共 5 盏点光，id 不连续，其中两盏投影。保存时应有警告 `WARVK_SUN_COLOR_OVERRIDDEN`。生成 39 条 warvk:v1。
+     - `g8a_warvk_full`：Echo Isles 加 materials.ini（含 4 张 PNG），warvk.ini 里每个键都有。共 5 盏点光，id 不连续，其中两盏投影。保存时应有警告 `WARVK_SUN_COLOR_OVERRIDDEN`（12-07 晚更正：它只进问题列表和设置工具的回复，保存回执只转发两种警告，见 §12）。生成 39 条 warvk:v1。
      - `g8b_warvk_main_min`：`timing=main`，一个远景类型，一盏点光。生成 5 条。
      - `g8c_pl3_shadow_lights`：编辑器 11-30 存的 M2 图（145 MB），带 pointShadow，3 盏点光，没有材质表。生成 15 条。
    - 操作 (b) 在 g8a 和 g8b 上要顺带改一项 WarVK 设置，让脚本段和自有成员的写入路径都跑到。
@@ -390,3 +390,51 @@ Sonne 在 P2 之后开始。到那时，WarVK 已经是一个可以单独安装�
 
 - **项目目录插件的外部步骤：** 盘点 §6.7 允许项目目录插件带"外部步骤的定义"。但执行外部步骤就是运行程序，所以只能引用已安装插件提供的程序（见 §4.1）。
 - **其余接受：** `requires`、`legacy`（只限官方插件）、`activation` 推迟、两层库（`War3MapPlugins` 和 `War3MapQtPlugins`）、由 id 推导归属、Lua 以 `LuaTemplateSandbox` 为基础、光照提供者一次只有一个生效，都照编辑器线程的修订稿。
+
+## 12. P0 验收（12-07 晚）
+
+编辑器线程交回 P0，本地分支 `plugins-p0`，接在 8a087bf2 上：
+
+| 提交 | 内容 |
+|---|---|
+| 7170baed | 插件宿主库、自有成员表、保存参与者 |
+| 4edf303f | 只读插件页、`editor_plugins_list`、`--safe-mode` |
+| f47650ca | 同名 MCP 工具登记改为拒绝（单独提交） |
+| f17daedd | 独立进程只在显示 WarVK 功能时登记 `install_generated_warvk_module`（单独提交） |
+
+**验收结果（编辑器线程报告，我复核）：**
+
+- **测试：** 全量 542 项，各阶段都通过。
+- **确定性：** 基线两遍，25 个输出逐字节相同。
+- **地图对比：**
+  - 基线和 P0 的 25 个整文件 SHA 相同。
+  - 12372 个成员逐个比较，0 个不同。我用自己的脚本复核过成员清单，本地留存的 19 个文件也重新算过哈希。
+  - g8 三张图 (a) 的输出等于原图。g8a 的 (b) 改到了 warvk.ini、war3map.j 和派生文件。
+- **接口快照：**
+  - GUI 的 `tools/list` 是 124 → 125 个，只多了 `editor_plugins_list`。
+  - 独立进程 145 个，没有变化。
+  - 设置键相同。
+  - 命令面板没能导出，接受代码论证。
+- **两个观察都是预期写错了：**
+  - 保存回执只转发几何体超限和强签名两种警告。
+  - WarVK 对象只在联动测试、`omittedObjects > 0` 时才省略，所以 MCP 测试副本和候选另存逐字节相同是对的。
+
+**决定：** 同意 fast-forward 推送到 main。推送后我用 `gh api` 核对远端 SHA。
+
+**留给 P1 的事：**
+
+1. **反馈隔离补丁：** `SetProductToolHost` 不能再吞掉 `SetToolHandler` 的失败，换不上就以 2 退出，并补测试。放在 P1 第一个提交。
+2. **保存参与者登记表：**
+   - 登记时核对写入成员的归属，core 除外。
+   - 同一个 (插件, id) 重复登记要拒绝。
+   - 同一挂点的执行顺序要确定。
+3. **保存回执的警告：** 参与者产生的警告（包括 AfterSave 降级来的）带上插件 id 进回执，不靠扩大代码白名单。单独提交。
+4. **联动测试的省略路径：** 加一个 `omitWarVKObjects=true` 的脚本生成测试，搬迁前后逐字节相同。
+5. **函数槽：** `prepareFinalDerived` 和 `beforePublish` 里与 WarVK 相关的部分改成参与者，留在 core 的列出原因。
+6. **命令列表导出：** 先单独提交一个不走 MCP 的只读导出（例如 `--dump-commands`），用它取基线。
+7. **补覆盖缺口：**
+   - 第 6 组用新建图启用界面运行库来做。
+   - HLua 和 LNI 有条件就补。
+   - 雪月旧图接受缺口。
+8. **WarVK 关闭构建：** P2 验收必须有。做法是在 claude 槽原地切 `AUDASTRA_WARVK_FEATURES=OFF`，只会重新生成一个文件；快照两个出口后再切回。
+
