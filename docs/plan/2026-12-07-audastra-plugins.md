@@ -681,3 +681,29 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 - g9d：democ 两个成员，没有缓存。
 - 检查：五张都能用 `script-build --compile` 生成；两个插件的段插回后 pjass 通过。
 - 各图的 war3map.j 是原图脚本，所以能看出一次保存有没有真的重建。
+
+## 19. P3a 验收（12-08）
+
+**推送候选：** `p3a-squash-check` = 79afd1ba，10 个提交，基于 c2c2bea2（远端 main 当时也是 c2c2bea2，快进）。树 f43dadca 和测试用的 790cc2a8 相同。我批准推送，推完再用 gh api 核对。
+
+**我自己核过的：**
+- 无第三方插件：p3a-on1、on2、off 的输出地图和 p3base 对应各轮逐字节相同，只有 job.log 不同。回执逐字段比，只差 binding_token、路径、project_identity。命令清单只多 `plugins.remove-data`。
+- g9：
+  - a 步五张图 = 原图哈希。
+  - g9a 移除 demoa 后保存，war3map.j 是 93252526…。它和我本机用 0.5.15 CLI 对 g9base 跑 `script-build --compile` 得到的 6_vjass.j 相同，所以 C 成立。
+  - g9b 各锚点里 demoa 在 demob 前。
+  - g9d 移除 democ 后的脚本等于原脚本。
+- 代码：A（项目目录规则）、E（没有任何 MCP 工具写编辑器设置，只有规则注释和判定函数）、H、撤销单元测试的两条断言都对。
+- g9d 的"移除后撤销"由单元测试 `UndoingPluginDataRemovalRestoresMembersAndSourceCopy` 覆盖，因为 MCP 没有撤销工具。
+
+**接受的行为：** 移除没有缓存的插件后保存，脚本照旧沿用原脚本。没有缓存，就认不出脚本里哪些是插件写的。确认框和回执要如实说明这一点（has_script_cache）。
+
+**下一阶段第一组提交要做的（不挡 P3a）：**
+1. 目录指纹要拒绝目录联接。MSVC 把联接报成 file_type::junction，is_symlink() 为 false，我预计它会被静默跳过。在测试机上用 mklink /J 验证。
+2. 加载时用确认时核对过的那份字节，或者加载时重算指纹再比。
+3. 插件 settings 放在固定前缀下，写入处过 IsProtectedPluginSettingsKey。
+4. Lua 图里插件的段没有缓存。要留标记：插件不在、又要重建时，按 PLUGIN_SCRIPT_SECTION_UNAVAILABLE 拒绝。
+5. 确认框的默认按钮改为"取消"。
+6. MapScriptBuild.cpp:510 的 INPUT_CHANGED 正文不再点名 WarVK。
+
+第 1～4 条必须在任何第三方插件真正加载之前落地。
