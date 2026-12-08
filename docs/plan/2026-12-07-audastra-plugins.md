@@ -640,3 +640,44 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 - 文档验收：由一个只读文档的 agent 从零写一个示例插件，要能装能用。
 
 编辑器线程先交范围和设计稿，我回复之前不写代码。
+
+## 18. P3 设计稿的决定（12-08）
+
+**设计稿：** 编辑器线程的 `internal/docs/PLUGIN_P3_DESIGN_2026-12-08.md`，基于 main c2c2bea2。
+
+**切成四段：**
+- P3a 装载地基；
+- P3p WarVK 插件包；
+- P3b 数据贡献与 Lua；
+- P3c 文档、示例，WarVK 改走公开接口。
+
+**API v1 给第三方 11 类贡献点：** 自有成员、两级设置页、命令、MCP 工具（只有 query、edit 两档）、保存检查、脚本段（只写 JASS）、函数库包（复制安装）、`branches=`/`callback=`、字段显示名、Skill。
+- 只给安装目录：渲染后端和 legacy。
+- 推后：C5、D1 多根、D3、D5、界面摆放、事件、编译流程、外部进程，都放 P4。
+
+**§13 的 15 条全部同意。** 对 §8 表的修改：
+- "C 头文件"改为"渲染后端合同说明，加指向锁定版本的头文件"。通用的原生宿主函数表随 P5 的签名一起设计。
+- 外部进程（G4、D8）放 P4。
+
+**我加的要求：**
+- A. 项目目录插件只能贡献 ownedMembers、mapSettings、settings、strings。
+  - 不能带 uiLibraries：它写工具链目录，还会把 JASS 带进以后保存的图。
+  - 不能带 skills：防止提示注入。
+  - 用户目录插件的 Skill 要在确认框里列出。
+- B. 不在的插件缓存里的代码要看得见：开图提示写明行数，可只读查看、可移除；`PLUGIN_SCRIPT_CACHE_USED` 也写行数。
+- C. "移除插件数据"之后，下次保存必须重建脚本。用 g9a 验收。
+- D. warvk 不在时，它的旧成员（warvk.ini、materials.ini）同样只读、能移除，移除后同样强制重建。
+- E. MCP、CLI、命令行参数都不能写 `plugins/grants|enabled|project`；不能有启用第三方插件的命令行参数。
+- F. 拒绝提示里点不点 WarVK 的名字，跟发布说明的口径一致。
+- G. 渲染 DLL 用完整路径加 `LoadLibraryExW`（`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | DEFAULT_DIRS`），正式版先核对安装清单再加载，依赖能否找到要实测。
+- H. 算指纹设上限：4096 个文件、64 MiB。
+- I. WarVK 的 Skill 内容由我在 P3p 开工前提供。
+
+**g9 测试图：** 在 `D:/tmp/claude-work/plugin-p3-g9/maps`，带 README 和 SHA256SUMS。
+- g9base（eadfb216…）由 echoisles-material 去掉 5 个材质导入得到。
+- g9a：demoa 带缓存。
+- g9b：demoa 加 demob；demob 的 terrain.ground 哈希故意写错。
+- g9c：data.json 和缓存对不上。
+- g9d：democ 两个成员，没有缓存。
+- 检查：五张都能用 `script-build --compile` 生成；两个插件的段插回后 pjass 通过。
+- 各图的 war3map.j 是原图脚本，所以能看出一次保存有没有真的重建。
