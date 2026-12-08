@@ -743,3 +743,27 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 - e) 小问题：没有缓存时，script_rebuild_on_save 改成等于 has_script_cache，或者加一句 note。
 
 **下一步：** P3p 正文（WarVK 插件包，设计稿 §9/§12.2）。编辑器开工前先发改动范围和验收方式，我审过它才动手。
+
+## 21. P3p 正文开工（12-08）
+
+编辑器的计划在 `D:/tmp/claude-work/p3/p3p-plan.md`，分支 plugins-p3p2，基于 main cd8cfb91。我同意开工。
+
+**它请我确认的三点，我都同意：**
+- a) 只要有安装清单就核对，预览版也核对。
+- b) 测试进程默认 warvk 不在，带 warvk 的情况用显式夹具测。
+- c) Skill 只在带包时出现。
+
+**我加的条件：**
+- a 的补充：
+  - 包目录用 ScanPluginFolder 遍历，遇到链接判 Invalid。
+  - 提示文字只说"安装不完整或被改过"。这道核对不是安全边界。
+- b 的补充：
+  - 拿 p3base-on 的逐函数 PASS/SKIP 列表和新构建比，PASS 不能变成 SKIP。
+  - 设置登记结果的入口只给测试用，必须在建工具宿主之前设好。
+- c 的补充：SKILL.md 的 sha256 必须是 4d1631be…。我查过，文件里没有本机路径和邮箱。
+- 崩溃归属：P3a 的模块路径归属以 InstalledPluginsDirectory 为根（EditorPluginReliability.cpp:149）。DLL 搬进 plugins/warvk/bin/ 以后，Vulkan 视口一崩溃就会停用整个 WarVK。我的建议：后端 DLL 崩溃只让视口退回 D3D11，并给提示。不管最后怎么定，都要写进设计稿，并在 plugins-crash 里测。
+- 依赖：dumpbin 只能看到静态导入，所以要在 Vulkan 视口打开后列出实际加载的模块。加载后用 GetModuleFileNameW 核对路径。
+- 启动时注册包（含算哈希）的耗时，在编辑器、MCP、CLI 里各量一次。超过 100 ms 先商量。
+- 预览版的包坏了，启动时要给用户看得见的提示。正式版里拷进来的 warvk 不弹提示，只在插件页写原因。
+- 回执里列出 legacy 清单：13 个工具、2 个成员、旧设置键。
+- 第 8 项我在本机做：编辑器先交来一个 editor-pkg 便携目录，我用它看 Vulkan 视口，再到沙盒游戏里看光影。
