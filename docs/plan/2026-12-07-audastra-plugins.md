@@ -826,3 +826,10 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 - 只用两个 hook，都不包住整个调用：`mapTest.prepare` 调用前；`world.viewport.frame` 调用后，只读。
 - 另有两项替换：`world.lighting`，输出复用 V2 的四个结构，外加 minNearClip，崩溃时只退回；`world.sky`，同一时间只有一个提供者。
 - WarVK 自己对外开放的插槽只给数据：材质包、光源预设、天空预设。
+
+**复审（12-09）：** 我用 diff 对过，[必须] 的各条都已并入，复审通过，S1 可以开工。结论写在 `D:/tmp/claude-work/p3/reply-platform-rereview.md`，消息上次丢过一次，所以另存一份文件。
+- WarVK 用两处 hook，都只挂调用的一侧，不包住调用：`mapTest.prepare` 调用前挂；`world.viewport.frame` 调用后挂，只读。`mapTest.environment` 和 `mapTest.channels` 放 S4，作为第一处 hook 的插槽申请。
+- 名字统一成 `world.lighting`，结构名 `AudastraLighting*V1`。
+- 清单里用 `extensionPoints` 这个键。
+- S3 之前要定下来：安全模式第一级下 WarVK 的脚本段用什么实现。我倾向受限 Lua，数字要逐字节相同。如果用原生，第一级下它的成员一律只读。
+- §8.5 新加的第 5～7 条等作者过目。
