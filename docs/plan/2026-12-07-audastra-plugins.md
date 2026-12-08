@@ -712,3 +712,34 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 - P3a 推到远端 main = 79afd1ba，从 c2c2bea2 快进。content-scan run 48051581011 失败：PluginHostTests.cpp 第 771、774 行的示例路径 `D:/Users/A/AppData/...` 被判为本机路径。不是真实路径。
 - 修复 eb7268f9 只改这两行，换成 `D:/Synthetic/Profile/...`。推送前测试机上 plugins-host、plugins-crash 都通过。
 - 我用 gh api 核对过：远端 main = eb7268f9，父提交 79afd1ba，作者只有 noreply 地址；content-scan run 48061425080 通过。P3a 结束，下一步 P3p，第一组提交先做上面 6 条，加上无缓存时如实说明的文字。
+
+## 20. P3p 第一组验收（12-08）
+
+分支 plugins-p3p，6 个提交，基于 main 3b2f62e6。回执在 `D:/tmp/claude-work/p3/report-p3p-g1.md`。我审了 3b2f62e6..cd8cfb91 的全部改动。
+
+| 条 | 提交 | 结果 |
+|---|---|---|
+| 0 移除没有缓存的插件 | 074cd8d5 | 确认框按有没有缓存分两种说法，MCP 回执加了 has_script_cache |
+| 1 目录联接 | 53c851a7 | 只认普通文件和目录；符号链接和带重解析点属性的条目报 PLUGIN_FOLDER_LINK；测试机上用真的 mklink /J 夹具验证过 |
+| 2 确认和加载之间的时间差 | cd8cfb91 | 新增 ReadPluginFolderSnapshot，指纹按读进内存的那份字节算，加载只用这份 |
+| 3 设置写入点 | cd8cfb91 | 新增 PluginSettingsKey，返回 Result，键放在 plugins/settings/<id>/ 下；删掉了 P0 留下的不校验旧版 |
+| 4 Lua 图里的段 | fc6badc0 | 改了做法，我同意：不留标记，Lua 目标下插件有段内容就按 PLUGIN_SCRIPT_SECTION_LUA 拒绝保存 |
+| 5 确认框默认按钮 | 1fe932a6 | 与 1094a1e9 相同（range-diff 结果为 =） |
+| 6 不点名 WarVK | b95c478d | 与 e21e0932 相同 |
+
+**第 4 条不需要标记的理由：** WARVK_LUA_UNSUPPORTED 在 f3592035（11-27，WarVK 托管初始化的第一个提交）里就有了；P3 之前也没有第三方段。所以从来没有哪个版本能把段内容存进 Lua 图。外部工具伪造地图时，标记一样能伪造或删掉。
+
+**推送前的测试：**
+- 全量 ctest ON 546/546 通过，只排除了 SSH 下跑不了的 11 项，和以前一样。
+- OFF 构建 6 项通过：script-build、script-map-overlay、plugins-host、plugins-crash、qt-plugins-page、qt-live-editor-tools。
+
+**推送结果：** 我用 gh api 核对过：远端 main = cd8cfb91，从 3b2f62e6 快进，6 个提交的作者和提交者都只有 noreply 地址；content-scan run 48082585195 通过。
+
+**留给 P3b（第三方插件真正加载之前必须做完）：**
+- a) 加载时从快照里的 plugin.json 重新解析清单，拿 id 和权限去和授权比。原因：扫描时清单（PluginCatalog.cpp:60）和指纹（:89）是两次分开读的。
+- b) 用户目录和项目目录的插件，所有文件只从 snapshot.files 取；require、dofile 不读磁盘，并加一条测试。
+- c) 加载完释放快照字节（每个插件最多 64 MiB）。
+- d) 给建议句传"插件目录扫描里有没有这个 id"，不再传 registered；MEMBER_CHANGED 处同样改；加一条"装了没启用"的断言。
+- e) 小问题：没有缓存时，script_rebuild_on_save 改成等于 has_script_cache，或者加一句 note。
+
+**下一步：** P3p 正文（WarVK 插件包，设计稿 §9/§12.2）。编辑器开工前先发改动范围和验收方式，我审过它才动手。
