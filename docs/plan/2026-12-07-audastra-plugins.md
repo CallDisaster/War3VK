@@ -707,3 +707,8 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 6. MapScriptBuild.cpp:510 的 INPUT_CHANGED 正文不再点名 WarVK。
 
 第 1～4 条必须在任何第三方插件真正加载之前落地。
+
+**推送结果（12-08）：**
+- P3a 推到远端 main = 79afd1ba，从 c2c2bea2 快进。content-scan run 48051581011 失败：PluginHostTests.cpp 第 771、774 行的示例路径 `D:/Users/A/AppData/...` 被判为本机路径。不是真实路径。
+- 修复 eb7268f9 只改这两行，换成 `D:/Synthetic/Profile/...`。推送前测试机上 plugins-host、plugins-crash 都通过。
+- 我用 gh api 核对过：远端 main = eb7268f9，父提交 79afd1ba，作者只有 noreply 地址；content-scan run 48061425080 通过。P3a 结束，下一步 P3p，第一组提交先做上面 6 条，加上无缓存时如实说明的文字。
