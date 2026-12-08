@@ -866,3 +866,10 @@ P2 在分支 `plugins-p2` 上做。编辑器线程的方案我同意。
 - 本机发布脚本会先比新旧 manifest，只放行三类差别：`plugins/warvk/**` 三个文件、`bin/war3-render-vulkan.dll` 搬走、程序文件哈希变化。
 - 旧预览版 ce2c0217 改名成 `.prev` 留着；被覆盖的是更早的 cd8cfb91 那份。
 - 还在等预览版回执：manifest 比较结果和新预览版的 source_commit。
+
+**预览版（12-09 06:00）：** D:\Apps\Audastra-Pre 换成了 7fbaa984。我在本机核对过：
+- 486 个文件逐个 SHA 都对；
+- 和 `.prev`（ce2c0217）比，差别只在放行的三类里：新增 plugins/warvk 下三个文件、Vulkan DLL 搬走（哈希相同）、8 个程序文件变了；
+- 发版文档 27 个，一个不缺。
+
+P3p 到此结束。P3 还剩 P3b 的 a–e 五条，没排进来。
