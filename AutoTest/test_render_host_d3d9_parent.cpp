@@ -760,12 +760,12 @@ void DrawScene(Owner& owner, DWORD clearColor = 0xff101820u) {
   Check(owner.device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, clearColor, 1.f, 0), "Clear");
   if (unuploaded.get()) {
     Check(owner.device->SetTexture(0, unuploaded.get()), "bind unuploaded remote texture");
-    // Drawing uninitialized texture bytes is rejected by this narrow remote
-    // profile. Do not demand this restriction of the normal DXVK reference.
-    Require(owner.device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2) == D3DERR_INVALIDCALL,
-            "remote draw with unuploaded texture accepted");
-    ++owner.invalidChecks; ++owner.profileRestrictionChecks;
-    Check(owner.device->SetTexture(0, owner.texture.get()), "restore uploaded texture after rejection");
+    // Since 12-09 a texture whose levels were never uploaded is drawable (zero
+    // texels, as in-process DXVK's managed textures; a KK map's start screen
+    // stayed black while such draws were refused). The draw itself is covered by
+    // test_render_host_d3d9_big_texture.cpp; this fixture keeps its exact draw
+    // population, so the texture is only bound and replaced here.
+    Check(owner.device->SetTexture(0, owner.texture.get()), "restore uploaded texture");
   }
   if (owner.missingSemanticVs.get()) {
     owner.stage = "recoverable-backend-declaration-rejection";

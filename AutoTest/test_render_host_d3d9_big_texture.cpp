@@ -6,6 +6,8 @@
 // (WARVK_D3D9_HOST_TEXTURE_KEEP_MAX=1024) neither texture has a host copy, so
 // every x86 restore of them comes back from the GPU image. Same public COM
 // calls in --reference mode. Built like test_render_host_d3d9_backing.cpp.
+// Since 12-09 also: a 2048x1152 chain with only level 0 uploaded, and a texture
+// never uploaded at all, both draw (the latter as zero texels).
 #define wmain ExistingD3D9FixtureMain
 #include "test_render_host_d3d9_parent.cpp"
 #undef wmain
@@ -14,6 +16,7 @@
 namespace {
 namespace lab=warvk::host::lab;
 constexpr UINT Extent=4096,Levels=13,BlockExtent=2048,BlockLevels=12,PatchTexels=16;
+constexpr UINT PartialWidth=2048,PartialHeight=1152,PartialLevels=12;
 constexpr DWORD ClearColor=0xff101820u,PatchColor=0xff22ee44u;
 // Point-sampled solid level 0; u=v=.75 is far from every patch texel.
 constexpr float Far=.75f,Patch=8.5f/Extent;
@@ -137,6 +140,24 @@ void Run(Owner& o){
   // The untouched texture still draws as uploaded after all those reads.
   Geometry(o,Far,Far);Image(o,[&](UINT,UINT){return Color(0);});
   Probe("relocked");
+  // Levels never uploaded read as zero and do not stop a draw (12-09: a KK
+  // map's start screen sampled such textures; the proxy refused every draw).
+  o.stage="big-partial-chain";
+  Com<IDirect3DTexture9> partial,empty;
+  Check(o.device->CreateTexture(PartialWidth,PartialHeight,0,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,partial.put(),nullptr),
+    "partial-chain texture");
+  Require(partial->GetLevelCount()==PartialLevels,"partial-chain mip chain");
+  Check(partial->LockRect(0,&lock,nullptr,0),"partial-chain level 0 lock");
+  for(UINT y=0;y<PartialHeight;++y){auto* row=reinterpret_cast<DWORD*>(static_cast<uint8_t*>(lock.pBits)+y*lock.Pitch);
+    for(UINT x=0;x<PartialWidth;++x)row[x]=PatchColor;}
+  Check(partial->UnlockRect(0),"partial-chain level 0 upload");
+  Check(o.device->SetTexture(0,partial.get()),"partial-chain bind");Geometry(o,Far,Far);
+  Image(o,[&](UINT,UINT){return PatchColor;});
+  Check(o.device->CreateTexture(64,64,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,empty.put(),nullptr),"never-uploaded texture");
+  Check(o.device->SetTexture(0,empty.get()),"never-uploaded bind");
+  Image(o,[&](UINT,UINT){return DWORD(0);});
+  Check(o.device->SetTexture(0,nullptr),"partial-chain unbind");partial.reset();empty.reset();
+  Probe("partial");
   o.stage="big-release";
   Check(o.device->SetTexture(0,nullptr),"big unbind texture");
   Check(o.device->SetStreamSource(0,nullptr,0,0),"big unbind stream");

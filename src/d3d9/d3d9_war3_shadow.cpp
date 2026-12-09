@@ -12433,6 +12433,44 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
       if (m_proxyPartial && (m_proxyAvailable != proxyAll || mixedProjection))
         ubo.sunDir.w = -float(16u + m_proxyAvailable);
     }
+    // 12-09 diagnostics (a KK map drew shadow maps every frame and showed no
+    // shadow): what the receiver gets, at the start and every 1200 frames.
+    // Points along the screen-centre ray, unprojected from the receiver's own
+    // camera, name the first cascade that holds them (-1: none).
+    {
+      static uint64_t s_receiverLogs = 0;
+      const uint64_t n = s_receiverLogs++;
+      if (n < 3 || n % 1200u == 0u) {
+        const Matrix4 invView = inverse(effectiveWorldCamera.view);
+        std::string ray;
+        for (float z : {0.95f, 0.98f, 0.99f, 0.995f, 0.998f}) {
+          Vector4 p = effectiveWorldCamera.invViewProj * Vector4(0.0f, 0.0f, z, 1.0f);
+          int cascade = -1;
+          if (std::isfinite(p.w) && std::abs(p.w) > 1e-12f) {
+            p = p * (1.0f / p.w);
+            for (uint32_t c = 0; c < m_csmData.cascadeCount && cascade < 0; ++c) {
+              Vector4 q = m_csmData.cascades[c].lightViewProj * p;
+              if (std::isfinite(q.w) && std::abs(q.w) > 1e-12f)
+                q = q * (1.0f / q.w);
+              if (std::abs(q.x) <= 1.0f && std::abs(q.y) <= 1.0f && q.z >= 0.0f && q.z <= 1.0f)
+                cascade = int(c);
+            }
+          }
+          ray += str::format(" z", z, "=(", p.x, ",", p.y, ",", p.z, ")c", cascade);
+        }
+        Logger::info(str::format("WarVK host receiver: n=", n, " frame=", input.frameSerial,
+            " strength=", uboShadowStrength, " source=", receiverShadowStrength,
+            " usable=", receiverHasUsableDirectionalShadow ? 1 : 0,
+            " debug=", debugModeF, " fallback=", csmFallbackToLastGood ? 1 : 0,
+            " cascades=", m_csmData.cascadeCount,
+            " split=", split0, ",", split1, ",", split2, ",", split3,
+            " sun=", ubo.sunDir.x, ",", ubo.sunDir.y, ",", ubo.sunDir.z, ",", ubo.sunDir.w,
+            " eye=", invView[3].x, ",", invView[3].y, ",", invView[3].z,
+            " forward=", invView[2].x, ",", invView[2].y, ",", invView[2].z,
+            " viewport=", vp.X, ",", vp.Y, ",", vp.Width, "x", vp.Height,
+            " time=", mutableSettings.dayNight.renderTimeHours, ray));
+      }
+    }
 #endif
 
     const float normalBiasScale =

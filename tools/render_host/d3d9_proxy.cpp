@@ -1045,6 +1045,7 @@ public:
   std::array<TextureSurface,d9::MaxTextureLevels> surfaces{};
   d9::TextureLayout layout;
   uint32_t lod=0,revision=0,initializedLevels=0,locked=0;bool uploaded=false;
+  mutable bool partialNoted=false; // a draw sampling levels never uploaded was logged
   uintptr_t creator=0; // P0 measurement only: CreateTexture's return address
 private:
   // An evicted initialized level is read back from the host's retained copy;
@@ -1928,11 +1929,39 @@ HRESULT Device::GetTexture(DWORD stage,IDirect3DBaseTexture9**p){
   if(stage>=d9::PixelTextureStages)return D3DERR_INVALIDCALL;
   return Return(static_cast<IDirect3DBaseTexture9*>(stage?additionalTextures[stage-1]:tex),p);
 }
+// A draw the profile refuses returns D3DERR_INVALIDCALL. Until 12-09 these
+// refusals left no trace (a KK map's start screen drew nothing); the first
+// eight of each reason now go to stderr.
+enum class DrawRefusal:unsigned{Lost,NoScene,MissingResource,LockedResource,Topology,Stride,VertexRange,IndexRange,IndexValues,Arguments,Count};
+static HRESULT RefuseDraw(DrawRefusal reason,const char* entry,D3DPRIMITIVETYPE type,UINT prim) {
+  static const char* const names[]={"device not usable","outside BeginScene/EndScene","missing buffer or declaration",
+    "locked buffer or texture","topology","stride","vertex range","index range","index values","arguments"};
+  static std::array<std::atomic<unsigned>,size_t(DrawRefusal::Count)> counts{};
+  if(counts[size_t(reason)].fetch_add(1,std::memory_order_relaxed)<8) {
+    std::fprintf(stderr,"D3D9 game: refused %s type=%u prims=%u: %s\n",entry,unsigned(type),unsigned(prim),names[size_t(reason)]);
+    std::fflush(stderr);
+  }
+  return D3DERR_INVALIDCALL;
+}
+// Levels never uploaded read as zero: the host's images start cleared, as
+// in-process DXVK's managed textures do. Until 12-09 a draw sampling such a
+// texture was refused; the first textures drawn so are named once each.
+static void NotePartialTexture(const Texture& texture,uint32_t stage) {
+  static std::atomic<unsigned> noted{0};
+  if(texture.uploaded||texture.partialNoted)return;
+  texture.partialNoted=true;
+  if(noted.fetch_add(1,std::memory_order_relaxed)>=24)return;
+  const auto& l=texture.layout;
+  std::fprintf(stderr,"D3D9 game: draw samples levels never uploaded stage=%u %ux%u format=%u levels=%u uploadedMask=0x%x\n",
+    stage,l.level[0].width,l.level[0].height,unsigned(l.format),l.levels,texture.initializedLevels);
+  std::fflush(stderr);
+}
 HRESULT Device::syncTextureStages() {
   bool changed=false;
   for(uint32_t i=0;i<d9::AdditionalTextureStages;++i) {
     const auto* texture=additionalTextures[i];
-    if(texture&&(texture->locked||!texture->uploaded))return D3DERR_INVALIDCALL;
+    if(texture&&texture->locked)return RefuseDraw(DrawRefusal::LockedResource,"draw (texture stage)",D3DPRIMITIVETYPE(0),0);
+    if(texture)NotePartialTexture(*texture,i+1);
     if(texture&&!texture->resourceAllowed())return D3DERR_DEVICELOST;
     textureStages.textures[i]=texture?texture->ref:d9::ResourceRef{};
     changed|=textureStages.textures[i]!=sentTextureStages.textures[i]
@@ -2031,10 +2060,16 @@ HRESULT Device::DrawPrimitive(D3DPRIMITIVETYPE type,UINT start,UINT prim){
   const NextDrawAnnotations scope{*conn};
   observeDraw(false,type,0,0,0,start,prim);
   const ApiScope api(*conn,SyncApi::Draw);
-  if(!allowed()||!scene||!vb||!decl||vb->locked||(tex&&(tex->locked||!tex->uploaded))
-    ||!d9::ValidDrawTopology(type,prim)||!draw.stride||decl->extent>draw.stride
-    ||uint64_t(draw.streamOffset)+(uint64_t(start)+d9::DrawElementCount(type,prim)-1)*draw.stride+decl->extent>vb->initializedPrefix)
-    return D3DERR_INVALIDCALL;
+  constexpr const char* entry="DrawPrimitive";
+  if(!allowed())return RefuseDraw(DrawRefusal::Lost,entry,type,prim);
+  if(!scene)return RefuseDraw(DrawRefusal::NoScene,entry,type,prim);
+  if(!vb||!decl)return RefuseDraw(DrawRefusal::MissingResource,entry,type,prim);
+  if(vb->locked||(tex&&tex->locked))return RefuseDraw(DrawRefusal::LockedResource,entry,type,prim);
+  if(!d9::ValidDrawTopology(type,prim))return RefuseDraw(DrawRefusal::Topology,entry,type,prim);
+  if(!draw.stride||decl->extent>draw.stride)return RefuseDraw(DrawRefusal::Stride,entry,type,prim);
+  if(uint64_t(draw.streamOffset)+(uint64_t(start)+d9::DrawElementCount(type,prim)-1)*draw.stride+decl->extent>vb->initializedPrefix)
+    return RefuseDraw(DrawRefusal::VertexRange,entry,type,prim);
+  if(tex)NotePartialTexture(*tex,0);
   if(!vb->resourceAllowed()||(tex&&!tex->resourceAllowed())||(vs&&!vs->resourceAllowed())
     ||(ps&&!ps->resourceAllowed())||!decl->resourceAllowed())return D3DERR_DEVICELOST;
   d9::DrawCommand command;command.resources={vb->ref,{},tex?tex->ref:d9::ResourceRef{},vs?vs->ref:d9::ResourceRef{},ps?ps->ref:d9::ResourceRef{},decl->ref};command.state=draw;
@@ -2047,10 +2082,13 @@ HRESULT Device::DrawPrimitive(D3DPRIMITIVETYPE type,UINT start,UINT prim){
 // draw discards it, so an earlier draw keeps the bytes it was recorded with.
 // Stream 0 is unset afterwards, as D3D9 defines.
 HRESULT Device::DrawPrimitiveUP(D3DPRIMITIVETYPE type,UINT prim,const void* data,UINT stride){
-  if(!allowed()||recording||!data||!stride||stride>256||!d9::ValidDrawTopology(type,prim))return D3DERR_INVALIDCALL;
+  constexpr const char* entry="DrawPrimitiveUP";
+  if(!allowed())return RefuseDraw(DrawRefusal::Lost,entry,type,prim);
+  if(!d9::ValidDrawTopology(type,prim))return RefuseDraw(DrawRefusal::Topology,entry,type,prim);
+  if(recording||!data||!stride||stride>256)return RefuseDraw(DrawRefusal::Arguments,entry,type,prim);
   const ApiScope api(*conn,SyncApi::DrawUP);
   const uint64_t bytes=d9::DrawElementCount(type,prim)*stride;
-  if(!bytes||bytes>d9::MaxBuffer)return D3DERR_INVALIDCALL;
+  if(!bytes||bytes>d9::MaxBuffer)return RefuseDraw(DrawRefusal::Arguments,entry,type,prim);
   if(!upBuffer||upBuffer->extent<bytes){
     IDirect3DVertexBuffer9* created=nullptr;
     const UINT size=UINT(std::min<uint64_t>(d9::MaxBuffer,std::max<uint64_t>(bytes*2,65536)));
@@ -2074,10 +2112,17 @@ HRESULT Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type,INT base,UINT min,UIN
   const NextDrawAnnotations scope{*conn};
   observeDraw(true,type,base,min,num,start,prim);
   const ApiScope api(*conn,SyncApi::Draw);
-  if(!allowed()||!scene||!vb||!ib||!decl||vb->locked||ib->locked||(tex&&(tex->locked||!tex->uploaded))
-    ||!d9::ValidDrawTopology(type,prim)||base<0||!num||start>ib->initializedPrefix/2
-    ||d9::DrawElementCount(type,prim)>ib->initializedPrefix/2-start
-    ||min>65535||num>65536-min||!draw.stride||decl->extent>draw.stride)return D3DERR_INVALIDCALL;
+  constexpr const char* entry="DrawIndexedPrimitive";
+  if(!allowed())return RefuseDraw(DrawRefusal::Lost,entry,type,prim);
+  if(!scene)return RefuseDraw(DrawRefusal::NoScene,entry,type,prim);
+  if(!vb||!ib||!decl)return RefuseDraw(DrawRefusal::MissingResource,entry,type,prim);
+  if(vb->locked||ib->locked||(tex&&tex->locked))return RefuseDraw(DrawRefusal::LockedResource,entry,type,prim);
+  if(!d9::ValidDrawTopology(type,prim))return RefuseDraw(DrawRefusal::Topology,entry,type,prim);
+  if(base<0||!num||start>ib->initializedPrefix/2||d9::DrawElementCount(type,prim)>ib->initializedPrefix/2-start)
+    return RefuseDraw(DrawRefusal::IndexRange,entry,type,prim);
+  if(min>65535||num>65536-min)return RefuseDraw(DrawRefusal::VertexRange,entry,type,prim);
+  if(!draw.stride||decl->extent>draw.stride)return RefuseDraw(DrawRefusal::Stride,entry,type,prim);
+  if(tex)NotePartialTexture(*tex,0);
   const auto indices=uint32_t(d9::DrawElementCount(type,prim));
   if(!vb->resourceAllowed()||!ib->resourceAllowed()||(tex&&!tex->resourceAllowed())
     ||(vs&&!vs->resourceAllowed())||(ps&&!ps->resourceAllowed())||!decl->resourceAllowed())return D3DERR_DEVICELOST;
@@ -2086,7 +2131,7 @@ HRESULT Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type,INT base,UINT min,UIN
   for(UINT i=0;i<indices&&indicesValid;++i){uint16_t index;std::memcpy(&index,ib->bytes.data()+(start+i)*2,2);
     const uint64_t end=uint64_t(draw.streamOffset)+(uint64_t(base)+index)*draw.stride+decl->extent;
     indicesValid=index>=min&&index<uint64_t(min)+num&&end<=vb->initializedPrefix;}
-  ib->releaseContent();if(!indicesValid)return D3DERR_INVALIDCALL;
+  ib->releaseContent();if(!indicesValid)return RefuseDraw(DrawRefusal::IndexValues,entry,type,prim);
   d9::DrawCommand command;command.resources={vb->ref,ib->ref,tex?tex->ref:d9::ResourceRef{},vs?vs->ref:d9::ResourceRef{},ps?ps->ref:d9::ResourceRef{},decl->ref};command.state=draw;
   auto& s=command.state;
   s.baseVertexIndex=base;s.minVertexIndex=min;s.numVertices=num;s.startIndex=start;s.primitiveCount=prim;s.primitiveType=type;

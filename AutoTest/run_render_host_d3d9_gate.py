@@ -49,8 +49,8 @@ def check_render_observation(f, scenario, reference=False):
     for key in ('vertexShaderBytes', 'pixelShaderBytes'):
         require(16 < f[key] <= 4096*4 and f[key] % 4 == 0, 'original bounded D3D9 tokens')
     require(f['comIdentityChecks'] >= 8 and f['processBoundaryChecks'] >= 3, 'COM/process coverage')
-    require(f['invalidChecks'] == ((3 if reference else 7) if invalid else 0), 'negative API coverage')
-    require(f['profileRestrictionChecks'] == (2 if invalid and not reference else 0), 'restricted profile negatives')
+    require(f['invalidChecks'] == ((3 if reference else 6) if invalid else 0), 'negative API coverage')
+    require(f['profileRestrictionChecks'] == (1 if invalid and not reference else 0), 'restricted profile negatives')
     recovery = invalid and not reference
     require(f['backendRejectionChecks'] == int(recovery), 'actual backend rejection coverage')
     require(native_uint(f['idleElapsedMs']), 'idle wait witness type')

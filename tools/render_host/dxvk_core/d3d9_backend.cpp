@@ -2175,14 +2175,16 @@ D3D9Backend::PreparedDraw D3D9Backend::prepareDraw(const DrawState& state,const 
     requireProfile(id<=TextureSlots,"additional texture ID outside typed profile");
     if(!id)continue;
     const auto& value=owner.at(owner.textures,id);
-    requireProfile(value.image!=nullptr&&value.uploaded,"additional texture missing or uninitialized");
+    // Levels never uploaded sample as zero: initImage cleared the image at
+    // creation, as in-process DXVK does for managed textures (12-09).
+    requireProfile(value.image!=nullptr,"additional texture missing");
     textureMask|=1u<<(i+1);
   }
   auto* vs = state.vertexShader?&owner.at(owner.vertexShaders, state.vertexShader):nullptr;
   auto* ps = state.pixelShader?&owner.at(owner.pixelShaders, state.pixelShader):nullptr;
   auto& decl = owner.at(owner.declarations, state.declaration);
   requireProfile(vb.object != nullptr && !vb.index16 && (!ib||(ib->object!=nullptr&&ib->index16))
-    && (!texture||(texture->image != nullptr && texture->uploaded))
+    && (!texture||texture->image != nullptr)
     && (!vs||vs->object != nullptr) && (!ps||ps->object != nullptr) && decl.count != 0,
     "DXVK D3D9 draw has missing or wrong-type resources");
   require(decl.count <= decl.elements.size() && (!ib||ib->initializedPrefix <= ib->indexBytes.size()),

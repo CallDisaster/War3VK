@@ -614,7 +614,8 @@ struct Session {
     auto vb=find(refs[0],d9::Type::VertexBuffer),ib=find(refs[1],d9::Type::IndexBuffer),t=find(refs[2],d9::Type::Texture);
     auto vs=find(refs[3],d9::Type::VertexShader),ps=find(refs[4],d9::Type::PixelShader),d=find(refs[5],d9::Type::Declaration);
     if(!vb||!d||!vb->initializedPrefix
-      ||(refs[2].id?(!t||!t->uploaded||textureUpload.owns(refs[2])):refs[2].generation!=0)
+      // A texture with levels never uploaded is drawable: they read as zero (12-09).
+      ||(refs[2].id?(!t||textureUpload.owns(refs[2])):refs[2].generation!=0)
       ||(refs[3].id?!vs:(!fixed||refs[3].generation!=0))
       ||(refs[4].id?!ps:(!fixed||refs[4].generation!=0))
       ||(refs[1].id?(!ib||!ib->initializedPrefix):refs[1].generation!=0))return false;
@@ -629,7 +630,7 @@ struct Session {
       const auto ref=textureStages.textures[i];
       if(!ref.id){state.additionalTextures[i]=0;continue;}
       const auto* entry=find(ref,d9::Type::Texture);
-      if(!entry||!entry->uploaded||textureUpload.owns(ref))return false;
+      if(!entry||textureUpload.owns(ref))return false;
       state.additionalTextures[i]=entry->slot;
     }
     return true;
