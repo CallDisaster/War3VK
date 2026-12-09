@@ -35,6 +35,12 @@ class Device;
 class Factory;
 class Surface;
 class VertexBuffer;class IndexBuffer;class Texture;class VertexShader;class PixelShader;class Declaration;
+// An implemented entry refusing a call outside this proxy's profile: the first
+// eight of each call site go to stderr with their arguments (12-09: a KK
+// lobby's textures above the old 1024 limit were refused without a trace).
+#define WARVK_D3D9_REFUSED(...) do{static std::atomic<unsigned> warvkRefusals{0}; \
+  if(warvkRefusals.fetch_add(1,std::memory_order_relaxed)<8){ \
+    std::fprintf(stderr,"D3D9 game: refused " __VA_ARGS__);std::fputc('\n',stderr);std::fflush(stderr);}}while(0)
 class StateBlock;
 struct LightState {D3DLIGHT9 value{};bool defined=false,enabled=false;};
 // API state belongs to the x86 owner. Blocks retain private resource references;
@@ -972,7 +978,11 @@ public:
     surfaces[level].AddRef();*out=&surfaces[level];return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE LockRect(UINT level,D3DLOCKED_RECT* p,const RECT* r,DWORD flags)override{
-    if(!resourceAllowed()||level>=layout.levels||!p||(flags&~DWORD(D3DLOCK_READONLY))||locks[level].active)return D3DERR_INVALIDCALL;
+    // NOSYSLOCK and NO_DIRTY_UPDATE are hints here: every write lock uploads at UnlockRect.
+    constexpr DWORD accepted=D3DLOCK_READONLY|D3DLOCK_NOSYSLOCK|D3DLOCK_NO_DIRTY_UPDATE;
+    if(resourceAllowed()&&level<layout.levels&&p&&(flags&~accepted))
+      WARVK_D3D9_REFUSED("Texture::LockRect flags=0x%lx level=%u",flags,level);
+    if(!resourceAllowed()||level>=layout.levels||!p||(flags&~accepted)||locks[level].active)return D3DERR_INVALIDCALL;
     const auto& s=layout.level[level];RECT rect{0,0,LONG(s.width),LONG(s.height)};
     if(r&&!ReadSelf(r,&rect,sizeof(rect)))return D3DERR_INVALIDCALL;
     d9::TextureRegion selected;
@@ -1677,7 +1687,11 @@ HRESULT Device::CreateIndexBuffer(UINT n,DWORD u,D3DFORMAT f,D3DPOOL p,IDirect3D
 HRESULT Device::CreateTexture(UINT w,UINT h,UINT levels,DWORD usage,D3DFORMAT format,D3DPOOL pool,IDirect3DTexture9** out,HANDLE* shared){
   if(out)*out=nullptr;
   d9::TextureLayout layout;
-  if(!allowed()||!out||shared||!d9::MakeTextureLayout(w,h,levels,layout,format)||usage||pool!=D3DPOOL_MANAGED)return conn->localResourceRefusal(D3DERR_INVALIDCALL);
+  if(!allowed()||!out||shared||!d9::MakeTextureLayout(w,h,levels,layout,format)||usage||pool!=D3DPOOL_MANAGED) {
+    if(allowed()&&out)WARVK_D3D9_REFUSED("CreateTexture %ux%u levels=%u usage=0x%lx format=%u pool=%u shared=%d",
+      w,h,levels,usage,unsigned(format),unsigned(pool),shared!=nullptr);
+    return conn->localResourceRefusal(D3DERR_INVALIDCALL);
+  }
   const ApiScope api(*conn,SyncApi::CreateTexture);
   try{ResourceReservation reservation(this,d9::Type::Texture);
     if(const auto hr=reservation.preflight(conn->resourceFeatures()?d9::TextureFormatBit(format):0);hr!=D3D_OK)return hr;
@@ -1685,18 +1699,29 @@ HRESULT Device::CreateTexture(UINT w,UINT h,UINT levels,DWORD usage,D3DFORMAT fo
     o->creator=reinterpret_cast<uintptr_t>(__builtin_return_address(0)); // P0 measurement only: the game's call site
     d9::Header hd;hd.op=d9::Op::CreateTexture2D;hd.args[0]=w;hd.args[1]=h;hd.args[2]=layout.levels;hd.args[3]=format;
     const auto hr=reservation.create(hd);if(hr!=D3D_OK)return hr;o->remoteLive=true;o->AddRef();*out=o.release();return D3D_OK;
-  }catch(const std::bad_alloc&){return conn->localResourceRefusal(E_OUTOFMEMORY);}catch(...){return conn->localResourceRefusal(D3DERR_INVALIDCALL);}
+  }catch(const std::bad_alloc&){
+    WARVK_D3D9_REFUSED("CreateTexture %ux%u levels=%u format=%u: out of memory",w,h,levels,unsigned(format));
+    return conn->localResourceRefusal(E_OUTOFMEMORY);
+  }catch(...){return conn->localResourceRefusal(D3DERR_INVALIDCALL);}
 }
 HRESULT Device::CreateOffscreenPlainSurface(UINT w,UINT h,D3DFORMAT f,D3DPOOL pool,IDirect3DSurface9** out,HANDLE* shared){
   // Only a GetRenderTargetData destination: exactly the back buffer extent and format.
-  if(out)*out=nullptr;if(!allowed()||!out||shared||w!=width||h!=height||f!=format||pool!=D3DPOOL_SYSTEMMEM)return D3DERR_INVALIDCALL;
+  if(out)*out=nullptr;
+  if(!allowed()||!out||shared||w!=width||h!=height||f!=format||pool!=D3DPOOL_SYSTEMMEM) {
+    if(allowed()&&out)WARVK_D3D9_REFUSED("CreateOffscreenPlainSurface %ux%u format=%u pool=%u",w,h,unsigned(f),unsigned(pool));
+    return D3DERR_INVALIDCALL;
+  }
   try{auto p=new Surface(this,true);p->AddRef();*out=p;return D3D_OK;}catch(...){return E_OUTOFMEMORY;}
 }
 HRESULT Device::GetBackBuffer(UINT a,UINT b,D3DBACKBUFFER_TYPE t,IDirect3DSurface9** out){
   followWindow();if(out)*out=nullptr;
   if(a||b||t!=D3DBACKBUFFER_TYPE_MONO||!back)return D3DERR_INVALIDCALL;return Return(static_cast<IDirect3DSurface9*>(back),out);
 }
-HRESULT Device::SetRenderTarget(DWORD index,IDirect3DSurface9* s){return allowed()&&!index&&s==back?D3D_OK:D3DERR_INVALIDCALL;}
+HRESULT Device::SetRenderTarget(DWORD index,IDirect3DSurface9* s){
+  if(allowed()&&!index&&s==back)return D3D_OK;
+  if(allowed())WARVK_D3D9_REFUSED("SetRenderTarget index=%lu target=%s",index,s?"not the back buffer":"null");
+  return D3DERR_INVALIDCALL;
+}
 HRESULT Device::GetRenderTargetData(IDirect3DSurface9* src,IDirect3DSurface9* dst){
   auto target=dynamic_cast<Surface*>(dst);
   // A surface made before a Reset keeps its old extent and format.

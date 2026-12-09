@@ -1970,6 +1970,27 @@ void D3D9Backend::uploadTextureRegion(uint32_t id,const d9::TextureRegion& regio
   } catch (...) { quarantine(); throw; }
 }
 
+std::vector<uint8_t> D3D9Backend::readTextureLevel(uint32_t id,uint32_t level) {
+  try {
+    Owner& owner = active();
+    require(m_stats.initialized, "DXVK D3D9 is not initialized");
+    auto& slot = owner.at(owner.textures, id);
+    require(slot.image!=nullptr&&level<slot.layout.levels&&(slot.initializedLevels&(1u<<level)),
+      "DXVK D3D9 texture readback of an uninitialized level");
+    const auto& s = slot.layout.level[level];
+    const WaitAt at(m_stats, WaitSite::Readback);
+    auto buffer = owner.coherentBuffer(s.bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, "x64-d3d9-texture-readback", true);
+    owner.begin(m_stats);
+    owner.context->copyImageToBuffer(buffer, 0, 0, 0, slot.mapping.FormatColor,
+      slot.image, {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1}, {0, 0, 0}, {s.width, s.height, 1});
+    owner.submit(m_stats, true);
+    const auto* bytes = static_cast<const uint8_t*>(buffer->mapPtr(0));
+    require(bytes != nullptr, "DXVK D3D9 texture readback mapping unavailable");
+    return std::vector<uint8_t>(bytes, bytes + s.bytes);
+  } catch (...) { quarantine(); throw; }
+}
+
 void D3D9Backend::setTextureLod(uint32_t id,uint32_t lod) {
   try {
     auto& owner=active();auto& slot=owner.at(owner.textures,id);

@@ -51,7 +51,8 @@ struct Header {
 // owner folds DEFAULT into ONE. Format: 0 is the original A8R8G8B8 target,
 // D3DFMT_X8R8G8B8 (22) an opaque one whose alpha reads as one when blending.
 // RetainContent: the host keeps authoritative CPU copies of vertex-buffer and
-// texture contents for ReadContent, so the x86 owner may drop its own copies.
+// texture contents for ReadContent, so the x86 owner may drop its own copies;
+// a texture above the host's keep limit is read back from its GPU image instead.
 // Annotations: the host accepts the data-layer records of d3d9_annotation_wire.h.
 constexpr uint32_t InitializeRetainContent=1,InitializeAnnotations=2,InitializeFixedDelta=4;
 constexpr uint32_t InitializeAsyncDestroy=8,InitializeAsyncCreateTexture=16;

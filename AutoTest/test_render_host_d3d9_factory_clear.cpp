@@ -32,7 +32,7 @@ void FactoryPrecreateTest(Owner& o) {
   Require(o.factory->GetAdapterMonitor(0)!=nullptr,"missing local monitor identity");++factoryChecks;
   Require(o.factory->GetDeviceCaps(99,D3DDEVTYPE_HAL,&caps)==D3DERR_INVALIDCALL,"bad adapter accepted");++factoryChecks;
   if(!o.options.reference) {
-    Require(caps.MaxTextureWidth==1024&&caps.MaxStreams==1&&caps.MaxTextureBlendStages==8
+    Require(caps.MaxTextureWidth==16384&&caps.MaxTextureHeight==16384&&caps.MaxStreams==1&&caps.MaxTextureBlendStages==8
       &&caps.MaxSimultaneousTextures==8,"capabilities disagree with implemented profile");++factoryChecks;
     Require(o.factory->CheckDeviceFormat(0,D3DDEVTYPE_HAL,D3DFMT_X8R8G8B8,0,D3DRTYPE_CUBETEXTURE,D3DFMT_A8R8G8B8)==D3DERR_NOTAVAILABLE,"unsupported cube advertised");++factoryChecks;
   }

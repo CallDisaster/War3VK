@@ -16,7 +16,13 @@ template<class Check> void Run(Check check) {
     const auto before=layout;
     check(!d9::MakeTextureLayout(w,h,levels+1,layout));check(std::memcmp(&layout,&before,sizeof(layout))==0);
   }
-  for(uint32_t invalid:{0u,1025u,UINT32_MAX}){check(!d9::MakeTextureLayout(invalid,1,0,layout));check(!d9::MakeTextureLayout(1,invalid,0,layout));}
+  for(uint32_t invalid:{0u,d9::MaxTextureDimension+1,UINT32_MAX}){check(!d9::MakeTextureLayout(invalid,1,0,layout));check(!d9::MakeTextureLayout(1,invalid,0,layout));}
+  // The largest extent (in-process DXVK's 16384): every level, each byte count within uint32.
+  check(d9::MakeTextureLayout(d9::MaxTextureDimension,d9::MaxTextureDimension,0,layout)&&layout.levels==d9::MaxTextureLevels
+    &&layout.level[0].bytes==d9::MaxTextureDimension*d9::MaxTextureDimension*4u&&layout.level[d9::MaxTextureLevels-1].width==1
+    &&layout.bytes==(uint64_t(4)*d9::MaxTextureDimension*d9::MaxTextureDimension*4-4)/3);
+  check(d9::MakeTextureLayout(d9::MaxTextureDimension,1,0,layout,D3DFMT_DXT1)&&layout.levels==d9::MaxTextureLevels
+    &&layout.level[0].bytes==d9::MaxTextureDimension/4*8);
   check(d9::MakeTextureLayout(257,129,0,layout));
   d9::TextureRegion region;
   check(d9::MakeTextureRegion(layout,0,0,0,257,129,region));

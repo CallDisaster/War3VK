@@ -837,3 +837,40 @@ Fable 恢复后：审各开关 → P1-Fable、P2-Fable → P4 格式 → P4 实�
   去上限的做法和证据见 `docs/RELEASE_1.30.00.md`“性能”。
 - 光影全开相对去上限原版是 0.58–0.63。下一步若要追帧率，先在《生与死》上看 64 位方式的每帧时间分布
   （12.6 的差量编码、12.16 的阴影预算之后，剩下的大头还没有重新测过）。
+
+### 12.24 12-09：KK 图开局黑屏与贴图尺寸上限
+
+用户 12-02 报告：KK 对战平台的《我在峡谷打僵尸》在 64 位方式下开局纯黑（只有光标；Alt+F4 的退出框和“体力”提示能画出来）。
+12-09 改成进程内方式就正常，整套开局界面都在。
+
+- 原因（推断，下次在 KK 里由新日志证实）：代理前端只收边长 ≤ 1024 的贴图（`d3d9_texture_wire.h`
+  `MaxTextureDimension=1024`，设备能力也报 1024），超过的 `CreateTexture` 直接拒绝，不留痕迹。原版的贴图都在 1024 以内，
+  所以四张对照图从没碰到；这张图的开局界面是一整套全屏自定义界面，用的是更大的图。
+- 佐证：产品环境本来就设了 `WARVK_D3D9_GAME`，两局 KK 日志里没有一行 “unsupported”，说明游戏没调用前端完全不支持的接口，
+  问题出在“支持但拒绝”的调用上；贴图尺寸是其中会让整套界面消失的一项。
+- 改动（`warvk-1.30-texture-limit` 分支基于 a8be8a0，主线同样一份）：
+  - 上限改成 16384、15 级（与进程内 DXVK 的 `d3d9_caps.h` 相同），设备能力随之报 16384。
+  - 宿主只给边长 ≤ `WARVK_D3D9_HOST_TEXTURE_KEEP_MAX`（默认 1024，0 = 全不留）的贴图留 CPU 副本；更大的贴图上传完只在显卡上。
+    x86 要重新读取时，宿主 `ReadContent` 把那一级从显卡读回一次（`D3D9Backend::readTextureLevel`，先 settle 再等这次拷贝），
+    分块送完就丢。宿主退出行 `warvk-d3d9-backing-host/v1` 多了 `textureKeepMax / unkeptTextures / unkeptTextureBytes /
+    textureReadbacks / textureReadbackBytes`。
+  - 游戏一侧本来就不长期留副本：第一次上传走写入窗口，解锁就还；重新加锁读回的级受 32 MiB 预算管。所以大贴图在 x86 里
+    只在加锁期间占一块连续内存（4096 的第 0 级 64 MiB；16384 的第 0 级要 1 GiB，32 位进程里多半拿不到，会在 LockRect 失败）。
+  - 前端：已实现接口的拒绝（`CreateTexture`、`LockRect` 标志、`SetRenderTarget`、`CreateOffscreenPlainSurface`）每个调用点
+    前 8 次写到 stderr（`D3D9 game: refused …`）；完全不支持的接口第一次调用不再依赖环境变量，总是记一行。
+    贴图 `LockRect` 接受 `NOSYSLOCK`、`NO_DIRTY_UPDATE` 两个提示（每次写锁解锁时照常上传）。
+- 测试 `AutoTest/test_render_host_d3d9_big_texture.cpp`（用 `test_render_host_d3d9_backing.cpp` 的骨架）：4096 A8R8G8B8 满 mip 链
+  上传、绘制、整级加锁局部改写、只读读回逐像素核对（第 0、1、11、12 级），2048 DXT1 满链逐字节读回（含 2×2、1×1 级）。
+  12-09 用产品的传输变量在隔离桌面上跑三组：保留上限默认 / 16384（全留）/ 0（全不留），三组都过，像素哈希相同
+  （3 张图 12,288 像素、20,971,525 个纹素、2,796,216 个 DXT1 字节）。默认组宿主峰值保留 336 B（全留组 92 MB），
+  17 次显卡读回正好送出 153,791,180 字节；x86 上传后私有内存 3.7 MB（设备建好时 2.6 MB），加锁期间峰值 70 MB。
+  同一测试换回 1.30 的前端和宿主，在“设备能力 ≥ 4096”这一步就失败。
+- 沙盒实机（`shadowq/texlimit.sh`，用户 1.30 包 `pkg_user1122` 对比同一包只换前端和宿主的 `pkg_texlimit`）：
+  Lost Temple 的副本 `BigTex.w3m` 两秒后把一张 2048×2048 的 32 位 TGA（四块红绿蓝白、黄边）做成全屏电影滤镜。
+  1.30：滤镜位置一片白，大图没建出来（复现了“界面没画出来”）；新版：四块颜色和黄边完整，前端没有一行拒绝，
+  宿主 `unkeptTextures=1`（16 MiB）、`textureReadbacks=0`。
+  顺带看到一个旧问题：阴影画在电影滤镜之上（两版都有，滤镜在世界阶段画，阴影合成在 BeforeUi），另行处理。
+- 原版 Lost Temple 两版对比（40 s、60 s 两张截图）：平均像素差 0.67 / 0.56（单位走动），操作台 0.01 / 0.04；新版宿主
+  `unkeptTextures=0`、拒绝 0，峰值保留 73 MB、读回 62 次，与 1.30 相同：原版贴图全在 1024 以内，行为不变。
+- 安装进 `E:\Work\War3`（`WarVK\x64.off` 改回 `x64` 并换前端和宿主）等用户点头；之后在 KK 里看 `game.stderr`
+  有没有 `D3D9 game: refused` 行，就能确认原因。

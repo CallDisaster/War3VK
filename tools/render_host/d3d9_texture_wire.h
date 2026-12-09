@@ -7,7 +7,11 @@
 namespace warvk::host::d9 {
 // Subresource bytes are tightly packed on the wire. Native LockRect pitches
 // remain local; pointers/COM objects never cross the connection.
-constexpr uint32_t MaxTextureDimension=1024,MaxTextureLevels=11;
+// The extent limit is in-process DXVK's (d3d9_caps.h): custom-map interfaces
+// use textures above the stock game's 1024 (12-09, a KK lobby went black).
+constexpr uint32_t MaxTextureDimension=16384,MaxTextureLevels=15;
+static_assert(uint64_t(MaxTextureDimension)*MaxTextureDimension*4u<=UINT32_MAX,"one level's bytes fit uint32");
+static_assert((1u<<MaxTextureLevels)-1u<=UINT32_MAX&&MaxTextureLevels<32,"initialized-level masks are uint32");
 struct TextureFormat { uint32_t blockWidth=0,blockHeight=0,blockBytes=0; };
 inline TextureFormat TextureFormatInfo(uint32_t format) {
   switch(format) {
@@ -107,7 +111,7 @@ class TextureUpload final {
 public:
   bool begin(ResourceRef ref,uint32_t token,const TextureRegion& region) {
     if(active()||!ref.id||!ref.generation||!token||!region.bytes
-        ||region.bytes>MaxTextureDimension*MaxTextureDimension*4)return false;
+        ||region.bytes>MaxTextureDimension*MaxTextureDimension*4u)return false;
     std::vector<uint8_t> next(region.bytes);
     m_bytes.swap(next);m_ref=ref;m_token=token;m_region=region;m_written=0;return true;
   }

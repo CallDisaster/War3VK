@@ -8,15 +8,12 @@
 // failure channel: return the empty/unsupported value; no renderer side effect.
 // This base is only used by the isolated, incomplete development DLL.
 namespace warvk::host::d3d9proxy {
-// First-wiring aid (phase 5.1): with the game profile variable set, every
-// unsupported entry reports its first call on stderr, so a game run lists
-// exactly which D3D9 entries it used that this proxy does not implement.
-inline bool TraceUnsupported() noexcept {
-  static const bool enabled=GetEnvironmentVariableW(L"WARVK_D3D9_GAME",nullptr,0)!=0;
-  return enabled;
-}
+// Every unsupported entry reports its first call on stderr, so a game run
+// lists exactly which D3D9 entries it used that this proxy does not implement.
+// Once per entry: a custom map's interface that failed silently (12-09, a KK
+// lobby drew black) leaves its trace in the session log.
 inline void NoteUnsupported(const char* entry,std::atomic<unsigned>& calls) noexcept {
-  if(calls.fetch_add(1,std::memory_order_relaxed)==0&&TraceUnsupported()) {
+  if(calls.fetch_add(1,std::memory_order_relaxed)==0) {
     std::fprintf(stderr,"D3D9 game: unsupported %s\n",entry);std::fflush(stderr);
   }
 }

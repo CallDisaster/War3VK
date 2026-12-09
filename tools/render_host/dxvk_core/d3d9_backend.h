@@ -347,6 +347,9 @@ public:
   void uploadTexture(uint32_t id, const uint8_t* bgra, uint32_t count);
   void createTexture2D(uint32_t id,const d9::TextureLayout& layout);
   void uploadTextureRegion(uint32_t id,const d9::TextureRegion& region,const uint8_t* bgra);
+  // One initialized level, tightly packed as uploaded: settles, copies the
+  // image level into a host-cached buffer and waits for it.
+  std::vector<uint8_t> readTextureLevel(uint32_t id,uint32_t level);
   void setTextureLod(uint32_t id,uint32_t lod);
   void setSamplerState(const d9::SamplerState& state);
   void setAdditionalSamplers(const std::array<d9::SamplerState,d9::AdditionalTextureStages>& states);

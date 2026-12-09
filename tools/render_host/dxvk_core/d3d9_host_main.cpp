@@ -79,6 +79,18 @@ __attribute__((section(".CRT$XLY"),used)) const PIMAGE_TLS_CALLBACK warvkExitTls
 // Exit-delay switches (docs/research/2026-11-17-x64-host-exit-delay.md), on by
 // default since the 2026-11-18 review; `off` names the value that keeps the
 // earlier behaviour, for a control arm. Each is read once, at its use.
+// WARVK_D3D9_HOST_TEXTURE_KEEP_MAX: the host keeps its CPU copy of a texture
+// (for the x86 owner's ReadContent) only when the larger side is at most this
+// many pixels. A larger one exists only on the GPU once uploaded; a read of it
+// is copied back from its image. Unset: 1024, the stock game's largest, so
+// every stock texture keeps its copy; 0 keeps none. Digits only, else unset.
+uint32_t HostTextureKeepMax() noexcept {
+  wchar_t v[8]{};const DWORD n=GetEnvironmentVariableW(L"WARVK_D3D9_HOST_TEXTURE_KEEP_MAX",v,8);
+  if(!n||n>=6)return 1024;
+  uint32_t value=0;
+  for(DWORD i=0;i<n;++i){if(v[i]<L'0'||v[i]>L'9')return 1024;value=value*10+uint32_t(v[i]-L'0');}
+  return value;
+}
 bool ExitSwitch(const wchar_t* name,const wchar_t* off) noexcept {
   wchar_t v[16]{};const DWORD n=GetEnvironmentVariableW(name,v,16);
   return !(n&&n<16&&!std::wcscmp(v,off));
@@ -436,10 +448,24 @@ struct Session {
   // backend's indexBytes, so ReadContent never reaches into the backend.
   bool retainContent=false;
   uint64_t retainedBytes=0,peakRetainedBytes=0,contentReads=0,contentReadBytes=0;
-  std::vector<uint8_t> retained(d9::Type type,uint32_t bytes) {
+  // Textures above textureKeepMax keep no copy here (HostTextureKeepMax).
+  uint32_t textureKeepMax=HostTextureKeepMax();
+  uint64_t unkeptTextures=0,unkeptTextureBytes=0,textureReadbacks=0,textureReadbackBytes=0;
+  std::vector<uint8_t> retained(d9::Type type,uint32_t bytes,uint32_t width=0,uint32_t height=0) {
     if(!retainContent||(type!=d9::Type::VertexBuffer&&type!=d9::Type::IndexBuffer&&type!=d9::Type::Texture))return {};
+    if(type==d9::Type::Texture&&std::max(width,height)>textureKeepMax){++unkeptTextures;unkeptTextureBytes+=bytes;return {};}
     return std::vector<uint8_t>(bytes);
   }
+  // The one texture level last copied back from the GPU for ReadContent. The
+  // x86 owner reads a level in order, chunk by chunk; the copy is dropped after
+  // its last byte, on any upload to the texture (revision) and on destroy.
+  struct LevelReadback {
+    d9::ResourceRef ref{};uint32_t level=0,revision=0;std::vector<uint8_t> bytes;
+    bool holds(d9::ResourceRef r,uint32_t l,uint32_t rev) const {
+      return !bytes.empty()&&ref.id==r.id&&ref.generation==r.generation&&level==l&&revision==rev;
+    }
+    void reset() {std::vector<uint8_t>().swap(bytes);ref={};level=revision=0;}
+  } levelReadback;
   void adopt(Entry& entry,std::vector<uint8_t> content) {
     retainedBytes+=content.size();peakRetainedBytes=std::max(peakRetainedBytes,retainedBytes);
     entry.content=std::move(content);
@@ -765,7 +791,7 @@ struct Session {
         uint8_t ignored[4]{};uint32_t resultBytes=0;
         if(!factory||factory->query(query,ignored,resultBytes)!=D3D_OK)return D3DERR_INVALIDCALL;
         const auto index=slot(d9::Type::Texture);if(!index)return D3DERR_OUTOFVIDEOMEMORY;
-        auto content=retained(d9::Type::Texture,layout.bytes);
+        auto content=retained(d9::Type::Texture,layout.bytes,layout.width,layout.height);
         ++backendCalls;gpu->createTexture2D(index,layout);commit(d9::Type::Texture,index,layout.bytes,layout.width,layout.height);
         entries[ref.id].textureLayout=layout;adopt(entries[ref.id],std::move(content));break;
       }
@@ -799,13 +825,16 @@ struct Session {
         textureUpload.reset();break;
       }
       case d9::Op::ReadContent:{
-        // Retained CPU copy only: no GPU readback, settle, or ordering change.
+        // The retained CPU copy: no GPU readback, settle, or ordering change.
+        // A texture above the keep limit has none; its level is copied back
+        // from the GPU image once (a settle and a wait) and served from there.
         // A texture level is readable once initialized and outside an upload.
         auto* e=find(ref,d9::Type::VertexBuffer);if(!e)e=find(ref,d9::Type::IndexBuffer);
         const bool texture=!e;if(texture)e=find(ref,d9::Type::Texture);
         const auto level=h.args[0],offset=h.args[1],count=h.args[2];
-        if(!retainContent||!e||e->content.empty()||h.payloadBytes||!unused(3)||!count||count>d9::MaxContentRead)
+        if(!retainContent||!e||(!texture&&e->content.empty())||h.payloadBytes||!unused(3)||!count||count>d9::MaxContentRead)
           return D3DERR_INVALIDCALL;
+        const bool fromGpu=texture&&e->content.empty();
         uint32_t base=0,limit=e->initializedPrefix;
         if(texture) {
           if(level>=e->textureLayout.levels||!(e->initializedLevels&(1u<<level))||textureUpload.owns(ref))
@@ -813,7 +842,19 @@ struct Session {
           base=e->textureLayout.level[level].offset;limit=e->textureLayout.level[level].bytes;
         } else if(level)return D3DERR_INVALIDCALL;
         if(offset>limit||count>limit-offset)return D3DERR_INVALIDCALL;
-        std::memcpy(result.data()+d9::ReplyBytes,e->content.data()+base+offset,count);
+        const uint8_t* source=fromGpu?nullptr:e->content.data()+base;
+        if(fromGpu) {
+          if(!levelReadback.holds(ref,level,e->textureRevision)) {
+            levelReadback.reset();++backendCalls;
+            levelReadback.bytes=gpu->readTextureLevel(e->slot,level);
+            Require(levelReadback.bytes.size()==limit,"texture level readback size");
+            levelReadback.ref=ref;levelReadback.level=level;levelReadback.revision=e->textureRevision;
+            ++textureReadbacks;textureReadbackBytes+=limit;
+          }
+          source=levelReadback.bytes.data();
+        }
+        std::memcpy(result.data()+d9::ReplyBytes,source+offset,count);
+        if(fromGpu&&offset+count==limit)levelReadback.reset();
         resultBytes=count;++contentReads;contentReadBytes+=count;break;
       }
       case d9::Op::TextureLod:{
@@ -1107,6 +1148,7 @@ struct Session {
         // succeeds. Query destruction only forgets its observation; no cancel.
         Require(registry.destroy(ref,type),"D3D9 resource destroy commit invariant");
         if(textureUpload.owns(ref))textureUpload.reset();
+        if(levelReadback.ref.id==ref.id)levelReadback.reset();
         retainedBytes-=e->content.size();
         *e=Entry{};++handles.logicalHandlesDestroyed;
         if(type==d9::Type::EventQuery)++handles.queryHandlesDestroyed;
@@ -1569,9 +1611,12 @@ int wmain(int argc,wchar_t**argv){
     session->reportFixedDelta(exitOut);session->reportAsyncResources(exitOut);
     session->reportWater(exitOut);
     exitOut.add("D3D9 backing-host: {\"schema\":\"warvk-d3d9-backing-host/v1\",\"retainContent\":%s,"
-      "\"retainedBytes\":%llu,\"peakRetainedBytes\":%llu,\"contentReads\":%llu,\"contentReadBytes\":%llu}\n",
+      "\"retainedBytes\":%llu,\"peakRetainedBytes\":%llu,\"contentReads\":%llu,\"contentReadBytes\":%llu,"
+      "\"textureKeepMax\":%u,\"unkeptTextures\":%llu,\"unkeptTextureBytes\":%llu,"
+      "\"textureReadbacks\":%llu,\"textureReadbackBytes\":%llu}\n",
       session->retainContent?"true":"false",session->retainedBytes,session->peakRetainedBytes,
-      session->contentReads,session->contentReadBytes);
+      session->contentReads,session->contentReadBytes,session->textureKeepMax,session->unkeptTextures,
+      session->unkeptTextureBytes,session->textureReadbacks,session->textureReadbackBytes);
     if(ring)
       exitOut.add("D3D9 command-ring-host: {\"schema\":\"warvk-d3d9-command-ring-host/v1\",\"capacity\":%u,"
         "\"records\":%llu,\"syncRecords\":%llu,\"parks\":%llu,\"wakes\":%llu}\n",
