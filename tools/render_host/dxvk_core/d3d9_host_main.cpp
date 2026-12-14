@@ -575,6 +575,53 @@ struct Session {
       sceneSeen=false;phase=0;
     }
   } depthDiag;
+  // 12-14: a KK map (我在峡谷打僵尸) clears only the depth of the world
+  // viewport right after the world scene, before anything else is drawn, so
+  // the BeforeUi effects (shadow receiver, SSAO) read a cleared depth and find
+  // no world pixel: no shadow, not even the debug views. Such a clear waits
+  // until the effects ran. Nothing is drawn in between, so what the game
+  // draws afterwards is unchanged. WARVK_D3D9_HOST_DEFER_DEPTH_CLEAR=0 turns
+  // this off; WARVK_D3D9_HOST_TEST_DEPTH_CLEAR_AFTER_WORLD=1 makes the host
+  // itself issue such a clear after every world scene (sandbox test only).
+  struct DeferredDepthClear {
+    static bool Env(const char* name,bool fallback) {
+      const char* v=std::getenv(name);
+      return v&&*v?!(v[0]=='0'&&!v[1]):fallback;
+    }
+    const bool enabled=Env("WARVK_D3D9_HOST_DEFER_DEPTH_CLEAR",true);
+    const bool testInject=Env("WARVK_D3D9_HOST_TEST_DEPTH_CLEAR_AFTER_WORLD",false);
+    bool pending=false,full=false,logged=false;
+    uint32_t color=0,flags=0;float depth=1;
+    d9::ClearRegions regions;
+    uint64_t deferred=0,applied=0;
+  } deferredDepthClear;
+  // Defers a depth-only clear that falls between the world scene's end and
+  // BeforeUi; false: the caller clears now.
+  bool deferDepthClear(uint32_t color,float depth,uint32_t flags,const d9::ClearRegions* regions) {
+    auto& d=deferredDepthClear;
+    if(!d.logged) {
+      d.logged=true;
+      dxvk::Logger::info(std::string("WarVK host depth clear after the world: defer=")+(d.enabled?"1":"0")
+        +" testInject="+(d.testInject?"1":"0"));
+    }
+    if(!d.enabled||!annotations||depthDiag.phase!=2||flags!=uint32_t(D3DCLEAR_ZBUFFER))return false;
+    if(d.pending)applyDeferredDepthClear();
+    d.pending=true;d.full=regions==nullptr;d.color=color;d.depth=depth;d.flags=flags;
+    if(regions)d.regions=*regions;
+    if(++d.deferred<=3||d.deferred%3600==0)
+      dxvk::Logger::info("WarVK host depth clear after the world: deferred past the BeforeUi effects n="
+        +std::to_string(d.deferred)+(regions?" regions="+std::to_string(regions->count):std::string(" full")));
+    depthDiag.note(" deferred");
+    return true;
+  }
+  void applyDeferredDepthClear() {
+    auto& d=deferredDepthClear;
+    if(!d.pending)return;
+    d.pending=false;++d.applied;++backendCalls;
+    if(d.full)gpu->clear(d.color,d.depth,d.flags);
+    else gpu->clearRegions(d.regions);
+    depthDiag.note(" applied");
+  }
   // Content payloads, negotiated with annotations: the only copy of each blob.
   struct ContentStore {
     d9::ContentIndex index;
@@ -774,6 +821,18 @@ struct Session {
         if(ref.generation>1)++handles.queryHandlesReused;
       } else if(ref.generation>1)++handles.resourcesReused;
     };
+    // A depth-only clear deferred after the world scene (deferDepthClear)
+    // goes before anything that draws, clears, reads the target or presents.
+    // State, uploads, records and markers keep it waiting: the game sets the
+    // first UI draw's state before that draw, and BeforeUi comes with the draw.
+    if(deferredDepthClear.pending)switch(h.op){
+      case d9::Op::Initialize:case d9::Op::Clear:case d9::Op::ClearRegions:case d9::Op::Draw:
+      case d9::Op::DrawBatch:case d9::Op::DrawFixed:case d9::Op::DrawFixedBatch:case d9::Op::DrawFixedDeltaBatch:
+      case d9::Op::Readback:case d9::Op::DiagnosticCheckpoint:case d9::Op::Finish:case d9::Op::Present:
+      case d9::Op::Reset:
+        applyDeferredDepthClear();break;
+      default:break;
+    }
     switch(h.op){
       case d9::Op::Initialize:{
         d9::Initialization init;
@@ -961,6 +1020,7 @@ struct Session {
         if(h.id||h.payloadBytes||!unused(3)||!h.args[2]||(h.args[2]&~uint32_t(D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER))
           ||!std::isfinite(d9::Float(h.args[1]))||d9::Float(h.args[1])<0||d9::Float(h.args[1])>1)return D3DERR_INVALIDCALL;
         depthDiag.clear(h.args[2],d9::Float(h.args[1]),nullptr);
+        if(deferDepthClear(h.args[0],d9::Float(h.args[1]),h.args[2],nullptr))break;
         ++backendCalls;gpu->clear(h.args[0],d9::Float(h.args[1]),h.args[2]);break;
       case d9::Op::Draw:{
         d9::DrawCommand command;if(h.id||!unused(0)||!d9::DecodeDraw(payload,h.payloadBytes,command))return D3DERR_INVALIDCALL;
@@ -1116,6 +1176,18 @@ struct Session {
             }
           }
         }
+        // The effects ran (or were refused) on the world's depth: the clear
+        // that waited for them goes now, before anything else is drawn.
+        if(h.args[0]==uint32_t(d9::Stage::BeforeUi))applyDeferredDepthClear();
+        if(h.args[0]==uint32_t(d9::Stage::WorldSceneExit)&&deferredDepthClear.testInject&&targetHeight>1) {
+          // As the KK map: a region, not the whole target. A whole-target
+          // depth clear is deferred by the context past the effects anyway;
+          // a region is cleared at once.
+          d9::ClearRegions test;test.flags=D3DCLEAR_ZBUFFER;test.depth=1.0f;test.count=1;
+          test.regions[0]={0,0,targetWidth,targetHeight-1};
+          depthDiag.clear(test.flags,test.depth,&test);
+          if(!deferDepthClear(0,1.0f,test.flags,&test)){++backendCalls;gpu->clearRegions(test);}
+        }
         if(h.args[0]==uint32_t(d9::Stage::FrameEnd))clearScene();
         annotationRecorder.stage(h.args[0]);break;
       }
@@ -1160,6 +1232,7 @@ struct Session {
         d9::ClearRegions regions;
         if(!d9::DecodeClearRegions(h,payload,regions,targetWidth,targetHeight))return D3DERR_INVALIDCALL;
         depthDiag.clear(regions.flags,regions.depth,&regions);
+        if(deferDepthClear(regions.color,regions.depth,regions.flags,&regions))break;
         ++backendCalls;gpu->clearRegions(regions);break;
       }
       case d9::Op::FlushDraws:
