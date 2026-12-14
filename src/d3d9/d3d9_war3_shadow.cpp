@@ -12567,6 +12567,22 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
     ubo.depthContract = Vector4(
         receiverClearRaw, receiverClearKnown ? 1.0f : 0.0f,
         war3::render::War3RawDepthQuantum(m_cachedDepthFormat), 0.0f);
+#ifdef _WIN64
+    // 12-14 diagnostics, on the frames of the 12-09 receiver line: the depth
+    // facts the receiver's early returns test (viewport depth range, the far
+    // clear value and whether it was inferred, the raw depth quantum).
+    {
+      static uint64_t s_receiverDepthLogs = 0;
+      const uint64_t n = s_receiverDepthLogs++;
+      if (n < 3 || n % 1200u == 0u)
+        Logger::info(str::format("WarVK host receiver depth: n=", n, " frame=", input.frameSerial,
+            " minZ=", vp.MinZ, " maxZ=", vp.MaxZ, " clearRaw=", receiverClearRaw,
+            " clearKnown=", receiverClearKnown ? 1 : 0, " quantum=", ubo.depthContract.z,
+            " depthFormat=", uint32_t(m_cachedDepthFormat),
+            " depthExtent=", input.depthView->mipLevelExtent(0u).width, "x",
+            input.depthView->mipLevelExtent(0u).height));
+    }
+#endif
     if (m_waterFrame.valid)
       m_waterFrame.depthContract.z = ubo.depthContract.z; // the raw depth quantum
     {

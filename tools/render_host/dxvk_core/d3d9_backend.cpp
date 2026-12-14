@@ -1991,6 +1991,32 @@ std::vector<uint8_t> D3D9Backend::readTextureLevel(uint32_t id,uint32_t level) {
   } catch (...) { quarantine(); throw; }
 }
 
+std::vector<float> D3D9Backend::probeDepth(uint32_t columns,uint32_t rows) {
+  Owner& owner = active();
+  // No target or a bad grid is no evidence, and no reason to end the session.
+  if (!m_stats.initialized || owner.depth == nullptr || !m_stats.width || !m_stats.height ||
+      !columns || !rows || columns * rows > 64)
+    return {};
+  try {
+    const uint32_t count = columns * rows;
+    const WaitAt at(m_stats, WaitSite::Readback);
+    auto buffer = owner.coherentBuffer(count * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, "x64-d3d9-depth-probe", true);
+    owner.begin(m_stats);
+    for (uint32_t r = 0; r < rows; ++r)
+      for (uint32_t c = 0; c < columns; ++c) {
+        const uint32_t x = std::min(m_stats.width - 1u, uint32_t((2ull * c + 1ull) * m_stats.width / (2ull * columns)));
+        const uint32_t y = std::min(m_stats.height - 1u, uint32_t((2ull * r + 1ull) * m_stats.height / (2ull * rows)));
+        owner.context->copyImageToBuffer(buffer, VkDeviceSize(r * columns + c) * 4u, 0, 0, VK_FORMAT_D32_SFLOAT,
+          owner.depth, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, {int32_t(x), int32_t(y), 0}, {1, 1, 1});
+      }
+    owner.submit(m_stats, true);
+    const auto* values = static_cast<const float*>(buffer->mapPtr(0));
+    require(values != nullptr, "DXVK D3D9 depth probe mapping unavailable");
+    return std::vector<float>(values, values + count);
+  } catch (...) { quarantine(); throw; }
+}
+
 void D3D9Backend::setTextureLod(uint32_t id,uint32_t lod) {
   try {
     auto& owner=active();auto& slot=owner.at(owner.textures,id);

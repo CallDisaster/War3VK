@@ -350,6 +350,10 @@ public:
   // One initialized level, tightly packed as uploaded: settles, copies the
   // image level into a host-cached buffer and waits for it.
   std::vector<uint8_t> readTextureLevel(uint32_t id,uint32_t level);
+  // 12-14 diagnostics (a KK map's shadow pass found no world pixel): the
+  // depth target at the centres of a columns x rows grid over the whole
+  // target, read back after a full GPU wait. Diagnostic frames only.
+  std::vector<float> probeDepth(uint32_t columns,uint32_t rows);
   void setTextureLod(uint32_t id,uint32_t lod);
   void setSamplerState(const d9::SamplerState& state);
   void setAdditionalSamplers(const std::array<d9::SamplerState,d9::AdditionalTextureStages>& states);

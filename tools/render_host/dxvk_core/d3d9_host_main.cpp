@@ -500,6 +500,81 @@ struct Session {
   // what the pass owns is part of it, and so is whatever a map or a device
   // that ended left behind.
   std::vector<std::array<uint64_t,2>> shadowDeviceLog;
+  // 12-14 diagnostics. A KK map drew the shadow pass every frame on good input
+  // and showed nothing, not even its debug views: the receiver found no world
+  // pixel in the depth target. On the first three world scenes and every 600th,
+  // the depth target is read at a 5x7 grid when the world scene starts, when it
+  // ends and just before the BeforeUi effects; the frame's clears and markers
+  // are logged in order. Every clear is also counted by where it falls.
+  struct DepthDiag {
+    static constexpr uint32_t Columns=5,Rows=7;
+    uint64_t scenes=0;   // world scenes entered
+    bool sampled=false;  // the next (or current) world scene is probed
+    bool sceneSeen=false;
+    uint32_t phase=0;    // 0 before the world scene, 1 inside it, 2 after it until BeforeUi, 3 after BeforeUi
+    uint64_t drawsAtExit=0;
+    std::string events;
+    std::array<uint64_t,16> full{},regions{}; // [phase*4 + (flags & 3)]
+    static bool Wanted(uint64_t scene){return scene<=3||scene%600==0;}
+    void note(const char* text){if(sampled&&events.size()<4096)events+=text;}
+    void clear(uint32_t flags,float depth,const d9::ClearRegions* r) {
+      (r?regions:full)[std::min(phase,3u)*4+(flags&3u)]++;
+      if(!sampled)return;
+      char text[160];
+      std::snprintf(text,sizeof text," %s[p%u f%u z%.6g",r?"R":"C",phase,flags,double(depth));
+      note(text);
+      if(r)for(uint32_t i=0;i<r->count&&i<4;++i) {
+        std::snprintf(text,sizeof text," %u,%u %ux%u",r->regions[i].x,r->regions[i].y,r->regions[i].width,r->regions[i].height);
+        note(text);
+      }
+      note("]");
+    }
+    void probe(GPU& gpu,const char* at) {
+      const auto values=gpu.probeDepth(Columns,Rows);
+      if(values.empty()){dxvk::Logger::info(std::string("WarVK host depth probe: at=")+at+" no depth target");return;}
+      uint32_t atFar=0;std::string list;char text[32];
+      for(size_t i=0;i<values.size();++i) {
+        if(values[i]>=0.999999f)++atFar;
+        std::snprintf(text,sizeof text,"%s%.6f",i%Columns?",":(i?" | ":""),double(values[i]));list+=text;
+      }
+      std::snprintf(text,sizeof text,"%llu",(unsigned long long)scenes);
+      dxvk::Logger::info(std::string("WarVK host depth probe: scene=")+text+" at="+at
+        +" draws="+std::to_string(gpu.stats().draws)+" target="+std::to_string(gpu.stats().width)+"x"
+        +std::to_string(gpu.stats().height)+" far="+std::to_string(atFar)+"/"+std::to_string(values.size())
+        +" rows(top->bottom)="+list);
+    }
+    void stage(GPU& gpu,uint32_t stage) {
+      char text[64];
+      if(stage==uint32_t(d9::Stage::WorldSceneEnter)) {
+        ++scenes;sceneSeen=true;phase=1;
+        if(sampled)probe(gpu,"enter");
+      } else if(stage==uint32_t(d9::Stage::WorldSceneExit)) {
+        phase=2;drawsAtExit=gpu.stats().draws;
+        if(sampled)probe(gpu,"exit");
+      } else if(stage==uint32_t(d9::Stage::BeforeUi)) {
+        std::snprintf(text,sizeof text," drawsSinceExit=%llu",(unsigned long long)(gpu.stats().draws-drawsAtExit));
+        note(text);
+        if(sampled&&phase==2)probe(gpu,"beforeUi");
+        phase=3;
+      }
+      std::snprintf(text,sizeof text," S%u",stage);note(text);
+    }
+    void present() {
+      if(sampled&&sceneSeen) {
+        std::string totals;char text[48];
+        for(uint32_t p=0;p<4;++p)for(uint32_t f=1;f<4;++f)if(full[p*4+f]||regions[p*4+f]) {
+          std::snprintf(text,sizeof text," p%u/f%u=%llu+%llu",p,f,(unsigned long long)full[p*4+f],(unsigned long long)regions[p*4+f]);
+          totals+=text;
+        }
+        std::snprintf(text,sizeof text,"%llu",(unsigned long long)scenes);
+        dxvk::Logger::info(std::string("WarVK host frame trace: scene=")+text+" events:"+events
+          +" | clear totals (full+regions):"+totals);
+      }
+      events.clear();
+      if(sceneSeen||!sampled)sampled=Wanted(scenes+1);
+      sceneSeen=false;phase=0;
+    }
+  } depthDiag;
   // Content payloads, negotiated with annotations: the only copy of each blob.
   struct ContentStore {
     d9::ContentIndex index;
@@ -885,6 +960,7 @@ struct Session {
       case d9::Op::Clear:
         if(h.id||h.payloadBytes||!unused(3)||!h.args[2]||(h.args[2]&~uint32_t(D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER))
           ||!std::isfinite(d9::Float(h.args[1]))||d9::Float(h.args[1])<0||d9::Float(h.args[1])>1)return D3DERR_INVALIDCALL;
+        depthDiag.clear(h.args[2],d9::Float(h.args[1]),nullptr);
         ++backendCalls;gpu->clear(h.args[0],d9::Float(h.args[1]),h.args[2]);break;
       case d9::Op::Draw:{
         d9::DrawCommand command;if(h.id||!unused(0)||!d9::DecodeDraw(payload,h.payloadBytes,command))return D3DERR_INVALIDCALL;
@@ -1007,6 +1083,7 @@ struct Session {
         const bool insert=effects || (h.args[0]==uint32_t(d9::Stage::BeforeUi) && gpu->cinematicEnabled());
         if(insert&&!sceneTracker.canInsertBeforeUi()){++effectInsertionsRefused;return D3DERR_INVALIDCALL;}
         if(!sceneTracker.mark(h.args[0],gpu->stats().draws))return D3DERR_INVALIDCALL;
+        depthDiag.stage(*gpu,h.args[0]); // before the BeforeUi effects read the depth
         if (h.args[0] == uint32_t(d9::Stage::WorldSceneEnter)) {
           if (geometry) gpu->beginGeometryScene(sceneTracker.generation+1);
           gpu->beginWaterScene(shadowPacket);
@@ -1082,6 +1159,7 @@ struct Session {
       case d9::Op::ClearRegions:{
         d9::ClearRegions regions;
         if(!d9::DecodeClearRegions(h,payload,regions,targetWidth,targetHeight))return D3DERR_INVALIDCALL;
+        depthDiag.clear(regions.flags,regions.depth,&regions);
         ++backendCalls;gpu->clearRegions(regions);break;
       }
       case d9::Op::FlushDraws:
@@ -1159,7 +1237,7 @@ struct Session {
         if(h.id||h.payloadBytes||!unused(0))return D3DERR_INVALIDCALL;
         // Offscreen remains unsupported and retains its old command counts.
         if(!gpu->stats().presenterImplemented)return E_NOTIMPL;
-        ++backendCalls;const auto hr=gpu->present();sceneTracker.frameEnd();clearScene();
+        ++backendCalls;const auto hr=gpu->present();sceneTracker.frameEnd();clearScene();depthDiag.present();
         if(hr==D3D_OK&&presentedReadback) {
           presentedCurrent=true;
           // The frame number, plus the whole frozen image when it fits; larger
