@@ -354,6 +354,9 @@ public:
   // depth target at the centres of a columns x rows grid over the whole
   // target, read back after a full GPU wait. Diagnostic frames only.
   std::vector<float> probeDepth(uint32_t columns,uint32_t rows);
+  // The same grid over the colour target, BGRA8 texels (12-14, a KK start
+  // screen that stays black in proxy mode only).
+  std::vector<uint32_t> probeColor(uint32_t columns,uint32_t rows);
   void setTextureLod(uint32_t id,uint32_t lod);
   void setSamplerState(const d9::SamplerState& state);
   void setAdditionalSamplers(const std::array<d9::SamplerState,d9::AdditionalTextureStages>& states);

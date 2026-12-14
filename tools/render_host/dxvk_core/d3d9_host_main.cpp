@@ -622,6 +622,94 @@ struct Session {
     else gpu->clearRegions(d.regions);
     depthDiag.note(" applied");
   }
+  // 12-14 diagnostics: the KK map's full-screen start art stays black in
+  // proxy mode only, with no refused texture or draw. For textures above
+  // textureKeepMax (no host copy, read back from the GPU when the game
+  // locks them again): creation, uploads and readbacks with content
+  // statistics, and the draws that sample them (states, where in the
+  // frame); on the frames before the first world scene, every 120th, the
+  // colour target at a grid and the frame's draw counts.
+  struct BigTexDiag {
+    std::unordered_map<uint32_t,uint32_t> slotToId; // big texture slots
+    std::unordered_map<uint32_t,uint32_t> lines;    // id -> lines logged
+    std::unordered_map<uint32_t,uint64_t> draws;    // id -> draws sampling it
+    std::unordered_map<uint32_t,uint64_t> uploads,reads;
+    d9::EffectsState effects;
+    const d9::FixedFunctionState* ff=nullptr; // the fixed draw being resolved
+    uint64_t presents=0,drawsAtPresent=0,bigDrawsThisFrame=0;
+    bool want(uint32_t id,uint64_t n,uint64_t every){auto& l=lines[id];if(n<=6||n%every==0){++l;return l<=400;}return false;}
+    static std::string Stats(const uint8_t* p,size_t bytes,uint32_t format) {
+      char text[200];
+      if(format!=D3DFMT_A8R8G8B8&&format!=D3DFMT_X8R8G8B8) {
+        std::snprintf(text,sizeof text,"fmt=%u bytes=%zu (no stats)",format,bytes);return text;
+      }
+      const size_t n=bytes/4,step=std::max<size_t>(1,n/65536);
+      double b=0,g=0,r=0,a=0;size_t count=0,zero=0,alphaZero=0,alphaFull=0;
+      for(size_t i=0;i<n;i+=step) {
+        const uint8_t* t=p+i*4;b+=t[0];g+=t[1];r+=t[2];a+=t[3];++count;
+        if(!t[0]&&!t[1]&&!t[2]&&!t[3])++zero;
+        if(!t[3])++alphaZero;
+        if(t[3]==255)++alphaFull;
+      }
+      if(!count)return "empty";
+      std::snprintf(text,sizeof text,"fmt=%u mean bgr=%.1f,%.1f,%.1f a=%.1f alpha0=%.1f%% alpha255=%.1f%% allZero=%.1f%% samples=%zu",
+        format,b/count,g/count,r/count,a/count,100.0*alphaZero/count,100.0*alphaFull/count,100.0*zero/count,count);
+      return text;
+    }
+  } bigTex;
+  void bigTexLog(const std::string& line){dxvk::Logger::info("WarVK host big texture: "+line);}
+  void bigTexDraw(const GPU::DrawState& state,bool fixed,const Entry& vb) {
+    uint32_t stage=0;auto it=bigTex.slotToId.end();
+    if(state.texture)it=bigTex.slotToId.find(state.texture);
+    for(uint32_t i=0;it==bigTex.slotToId.end()&&i<d9::AdditionalTextureStages;++i)
+      if(state.additionalTextures[i]){it=bigTex.slotToId.find(state.additionalTextures[i]);stage=i+1;}
+    if(it==bigTex.slotToId.end())return;
+    const uint32_t id=it->second;const auto n=++bigTex.draws[id];++bigTex.bigDrawsThisFrame;
+    if(!bigTex.want(id,n,3000))return;
+    const auto& r=state.render;const auto& v=state.viewport;const auto& fx=bigTex.effects;
+    char text[400];
+    std::snprintf(text,sizeof text,"draw id=%u n=%llu stage=%u present=%llu phase=%u fixed=%d prims=%u verts=%u vp=%lu,%lu %lux%lu z=%.2f..%.2f "
+      "zEnable=%u zWrite=%u zFunc=%u cull=%u blend=%u src=%u dst=%u op=%u cw=%u alphaTest=%u func=%u ref=%u vs=%u ps=%u",
+      id,(unsigned long long)n,stage,(unsigned long long)bigTex.presents,depthDiag.phase,fixed?1:0,state.primitiveCount,state.numVertices,
+      (unsigned long)v.X,(unsigned long)v.Y,(unsigned long)v.Width,(unsigned long)v.Height,double(v.MinZ),double(v.MaxZ),
+      r.zEnable,r.zWriteEnable,r.zFunc,r.cullMode,r.alphaBlendEnable,r.srcBlend,r.destBlend,r.blendOp,r.colorWriteMask,
+      fx.get(D3DRS_ALPHATESTENABLE),fx.get(D3DRS_ALPHAFUNC),fx.get(D3DRS_ALPHAREF),state.vertexShader,state.pixelShader);
+    std::string line=text;
+    if(fixed&&bigTex.ff) {
+      const auto& f=*bigTex.ff;
+      for(uint32_t i=0;i<2;++i) {
+        const auto& st=f.stages[i];
+        std::snprintf(text,sizeof text," s%u=c%u(%x,%x,%x)a%u(%x,%x,%x)tc%u",i,st[0],st[1],st[2],st[3],st[4],st[5],st[6],st[7],st[9]);line+=text;
+      }
+      std::snprintf(text,sizeof text," lighting=%u colorVertex=%u tfactor=%08x",f.render[0],f.render[1],f.render[10]);line+=text;
+    }
+    // The first vertices: four floats, then two dwords in hex.
+    const size_t first=size_t(state.streamOffset)+size_t(int64_t(state.baseVertexIndex)+state.minVertexIndex)*state.stride;
+    std::snprintf(text,sizeof text," stride=%u vertices:",state.stride);line+=text;
+    for(uint32_t i=0;i<4&&i<state.numVertices&&state.stride>=24;++i) {
+      const size_t at=first+size_t(i)*state.stride;
+      if(at+24>vb.content.size()||at+24>vb.initializedPrefix)break;
+      float v[4];uint32_t d[2];std::memcpy(v,vb.content.data()+at,16);std::memcpy(d,vb.content.data()+at+16,8);
+      std::snprintf(text,sizeof text," (%.1f,%.1f,%.3f,%.3f|%08x,%08x)",v[0],v[1],v[2],v[3],d[0],d[1]);line+=text;
+    }
+    bigTexLog(line);
+  }
+  // Before Present: on frames before the first world scene or that drew a
+  // big texture, every 120th (and the first three), the colour target.
+  void bigTexPresent() {
+    ++bigTex.presents;
+    const uint64_t frameDraws=gpu->stats().draws-bigTex.drawsAtPresent;
+    const bool candidate=depthDiag.scenes==0||bigTex.bigDrawsThisFrame>0;
+    if(((candidate&&(bigTex.presents<=3||bigTex.presents%120==0))||bigTex.presents%600==0)&&bigTex.lines[0]++<150) {
+      const auto texels=gpu->probeColor(5,7);std::string list;char text[24];
+      for(size_t i=0;i<texels.size();++i){std::snprintf(text,sizeof text,"%s%08x",i%5?",":(i?" | ":""),texels[i]);list+=text;}
+      char head[200];std::snprintf(head,sizeof head,"frame present=%llu draws=%llu bigDraws=%llu worldScenes=%llu colour(BGRA as ARGB hex, rows top->bottom)=",
+        (unsigned long long)bigTex.presents,(unsigned long long)frameDraws,(unsigned long long)bigTex.bigDrawsThisFrame,
+        (unsigned long long)depthDiag.scenes);
+      bigTexLog(head+list);
+    }
+    bigTex.drawsAtPresent=gpu->stats().draws;bigTex.bigDrawsThisFrame=0;
+  }
   // Content payloads, negotiated with annotations: the only copy of each blob.
   struct ContentStore {
     d9::ContentIndex index;
@@ -755,6 +843,8 @@ struct Session {
       if(!entry||textureUpload.owns(ref))return false;
       state.additionalTextures[i]=entry->slot;
     }
+    if(!bigTex.slotToId.empty())bigTexDraw(state,fixed,*vb);
+    bigTex.ff=nullptr;
     return true;
   }
   uint32_t slot(d9::Type type){
@@ -928,7 +1018,15 @@ struct Session {
         const auto index=slot(d9::Type::Texture);if(!index)return D3DERR_OUTOFVIDEOMEMORY;
         auto content=retained(d9::Type::Texture,layout.bytes,layout.width,layout.height);
         ++backendCalls;gpu->createTexture2D(index,layout);commit(d9::Type::Texture,index,layout.bytes,layout.width,layout.height);
-        entries[ref.id].textureLayout=layout;adopt(entries[ref.id],std::move(content));break;
+        entries[ref.id].textureLayout=layout;adopt(entries[ref.id],std::move(content));
+        bigTex.slotToId.erase(index);
+        if(std::max(layout.width,layout.height)>textureKeepMax) {
+          bigTex.slotToId[index]=ref.id;bigTex.uploads[ref.id]=0;bigTex.reads[ref.id]=0;bigTex.draws[ref.id]=0;bigTex.lines[ref.id]=0;
+          char text[200];std::snprintf(text,sizeof text,"create id=%u gen=%u slot=%u %ux%u fmt=%u levels=%u present=%llu",
+            ref.id,ref.generation,index,layout.width,layout.height,layout.format,layout.levels,(unsigned long long)bigTex.presents);
+          bigTexLog(text);
+        }
+        break;
       }
       case d9::Op::BeginTextureUpload:{
         auto* e=find(ref,d9::Type::Texture);d9::TextureRegion region;
@@ -953,6 +1051,15 @@ struct Session {
         if(!e->content.empty())d9::PatchTextureLayout(e->textureLayout,region,textureUpload.data(),e->content.data());
         if(d9::FullTextureLevel(e->textureLayout,region))e->initializedLevels|=1u<<region.level;
         e->uploaded=e->initializedLevels==((1u<<e->textureLayout.levels)-1);
+        if(std::max(e->textureLayout.width,e->textureLayout.height)>textureKeepMax) {
+          const auto n=++bigTex.uploads[ref.id];
+          if(bigTex.want(ref.id,n,200)) {
+            char text[200];std::snprintf(text,sizeof text,"upload id=%u n=%llu level=%u rect=%u,%u %ux%u bytes=%u rev=%u present=%llu phase=%u ",
+              ref.id,(unsigned long long)n,region.level,region.x,region.y,region.width,region.height,region.bytes,e->textureRevision,
+              (unsigned long long)bigTex.presents,depthDiag.phase);
+            bigTexLog(text+BigTexDiag::Stats(textureUpload.data(),region.bytes,e->textureLayout.format));
+          }
+        }
         textureUpload.reset();break;
       }
       case d9::Op::AbortTextureUpload:{
@@ -985,6 +1092,14 @@ struct Session {
             Require(levelReadback.bytes.size()==limit,"texture level readback size");
             levelReadback.ref=ref;levelReadback.level=level;levelReadback.revision=e->textureRevision;
             ++textureReadbacks;textureReadbackBytes+=limit;
+            {
+              const auto n=++bigTex.reads[ref.id];
+              if(bigTex.want(ref.id,n,50)) {
+                char text[160];std::snprintf(text,sizeof text,"readback id=%u n=%llu level=%u bytes=%u rev=%u present=%llu phase=%u ",
+                  ref.id,(unsigned long long)n,level,limit,e->textureRevision,(unsigned long long)bigTex.presents,depthDiag.phase);
+                bigTexLog(text+BigTexDiag::Stats(levelReadback.bytes.data(),levelReadback.bytes.size(),e->textureLayout.format));
+              }
+            }
           }
           source=levelReadback.bytes.data();
         }
@@ -1037,7 +1152,7 @@ struct Session {
       case d9::Op::DrawFixed:{
         d9::DrawCommand command;d9::FixedFunctionState fixed;GPU::DrawState state;
         if(h.id||!unused(0)||!d9::DecodeFixedDraw(payload,h.payloadBytes,command,fixed)
-          ||!resolveDraw(command,state,true))return D3DERR_INVALIDCALL;
+          ||(bigTex.ff=&fixed,!resolveDraw(command,state,true)))return D3DERR_INVALIDCALL;
         ++backendCalls;
         try {
           if (waterMask) gpu->drawFixedBatch(&state,&fixed,1,casterSpans.data(),waterMask);
@@ -1055,6 +1170,7 @@ struct Session {
       case d9::Op::SetEffects:{
         d9::EffectsState state;
         if(h.id||!unused(0)||!d9::DecodeEffects(payload,h.payloadBytes,state))return D3DERR_INVALIDCALL;
+        bigTex.effects=state;
         ++backendCalls;gpu->setEffects(state);break;
       }
       case d9::Op::SetTextureStages:{
@@ -1100,7 +1216,7 @@ struct Session {
           // previous record (d3d9_ff_fast_decode.h).
           return (fastDecode?fixedDecoder.decode(bytes,command,fixedBatchFixed[i])
               :d9::DecodeFixedDraw(bytes,d9::FixedDrawBytes,command,fixedBatchFixed[i]))
-            &&resolveDraw(command,fixedBatchStates[i],true,i);
+            &&(bigTex.ff=&fixedBatchFixed[i],resolveDraw(command,fixedBatchStates[i],true,i));
         };
         if(delta) {
           const auto status=d9::StageFixedDeltaBatch(h,payload,stage);
@@ -1310,6 +1426,7 @@ struct Session {
         if(h.id||h.payloadBytes||!unused(0))return D3DERR_INVALIDCALL;
         // Offscreen remains unsupported and retains its old command counts.
         if(!gpu->stats().presenterImplemented)return E_NOTIMPL;
+        bigTexPresent();
         ++backendCalls;const auto hr=gpu->present();sceneTracker.frameEnd();clearScene();depthDiag.present();
         if(hr==D3D_OK&&presentedReadback) {
           presentedCurrent=true;
