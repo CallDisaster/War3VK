@@ -64,7 +64,7 @@ def main():
     doc = {
         'schema': 'warvk-world-lighting-contract/1',
         'batch': 2,
-        'generator': {'repository': 'WarVK (War3MapReforge Core/Base/Graphics/dxvk)',
+        'generator': {'repository': 'WarVK',
                       'file': 'src/war3_lighting_core/tests/contract/warvk_command_vectors.cpp',
                       'commit': commit(), 'build': 'x86, game-side flags'},
         'initialState': json.loads(run('--initial')),

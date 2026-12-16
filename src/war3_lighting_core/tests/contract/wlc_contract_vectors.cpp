@@ -437,7 +437,7 @@ int main(int argc, char** argv) {
   j.Key("schema"); j.Str("warvk-world-lighting-contract/1");
   j.Key("batch"); j.Uint(1);
   j.Key("generator"); j.Open('{');
-  j.Key("repository"); j.Str("WarVK (War3MapReforge Core/Base/Graphics/dxvk)");
+  j.Key("repository"); j.Str("WarVK");
   j.Key("file"); j.Str("src/war3_lighting_core/tests/contract/wlc_contract_vectors.cpp");
   j.Key("commit"); j.Str(argv[2]);
   j.Close('}');
