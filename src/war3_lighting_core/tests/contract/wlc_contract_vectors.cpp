@@ -55,6 +55,8 @@ public:
     char buf[48];
     if (std::isnan(v)) std::snprintf(buf, sizeof(buf), "\"nan\"");
     else if (std::isinf(v)) std::snprintf(buf, sizeof(buf), v > 0 ? "\"inf\"" : "\"-inf\"");
+    // -0 keeps its sign through JSON readers that turn "-0" into an integer.
+    else if (v == 0.0f && std::signbit(v)) std::snprintf(buf, sizeof(buf), "-0.0");
     else std::snprintf(buf, sizeof(buf), "%.9g", double(v));
     text += buf;
     m_fresh = false;
