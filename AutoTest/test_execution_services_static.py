@@ -135,9 +135,16 @@ class ExecutionServicesContracts(unittest.TestCase):
         self.assertEqual(HUB.count('dxvk::war3::RunWithActiveDeviceServices('), 2)
         self.assertEqual(HUB.count('device.QueryWar3DeviceStatus()'), 2)
         self.assertEqual(TEST_API.count('dxvk::war3::RunWithActiveDeviceServices('), 2)
-        # The render hook keeps one concrete-device transaction: the queue takeover (phase 3).
+        # The render hook keeps two concrete-device transactions: the queue takeover (phase 3)
+        # and, since 1.31.00, the editor live link's camera read (transforms and viewport only,
+        # and only while the live link is on).
         self.assertEqual(HOOK.count('dxvk::war3::RunWithActiveDeviceServices('), 3)
-        self.assertEqual(HOOK.count('RunWithActiveDevice('), 1)
+        self.assertEqual(HOOK.count('RunWithActiveDevice('), 2)
+        live = HOOK.index('if (a5 == 0 && stage == 1 && dxvk::war3::tools::livelink::enabled()) {')
+        read = HOOK[live:HOOK.index('dxvk::war3::tools::livelink::publish(', live)]
+        self.assertIn('dxvk::war3::RunWithActiveDevice([](auto& device) {', read)
+        for setter in ('SetTransform', 'SetViewport', 'SetRenderState', 'Draw'):
+            self.assertNotIn(setter, read)
         for call in ('device.War3PopulateSemanticShadowSceneForValidation(',
                      'device.War3SetWorldLightingScope(inWorld);',
                      'activeDevice.War3AttachGpuSkinNativeBridge(gameBase);'):

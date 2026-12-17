@@ -47,9 +47,10 @@ class InPlaceWater(unittest.TestCase):
     def test_all_message_shapes_bind_water_before_recording_and_deliver_after(self):
         inspect = body(MAIN, "bool inspectAnnotations(")
         self.assertIn("sceneTracker.active && gpu->waterSceneEnabled()", inspect)
-        self.assertRegex(inspect, r"inspectWater && schema == uint32_t\(d9::AnnotationSchema::ShadowCaster\) &&\s*"
+        # The film's actor-only mode decodes casters too; only the water scene marks water.
+        self.assertRegex(inspect, r"\(inspectWater \|\| actorOnly\) && schema == uint32_t\(d9::AnnotationSchema::ShadowCaster\) &&\s*"
                                   r"d9::scene::DecodeShadowCaster\(data, bytes, annotatedCasters\[index\]\)")
-        self.assertRegex(inspect, r"if \(d9::scene::IsWaterSurfaceRecord\(annotatedCasters\[index\]\)\)"
+        self.assertRegex(inspect, r"if \(inspectWater && d9::scene::IsWaterSurfaceRecord\(annotatedCasters\[index\]\)\)"
                                   r"\s*waterMask \|= 1u << index;")
         apply = body(MAIN, "HRESULT apply(")
         self.assertLess(apply.index("!pendingAnnotations.binds(h)"), apply.index("!inspectAnnotations(waterMask)"))
@@ -57,7 +58,8 @@ class InPlaceWater(unittest.TestCase):
                            ("DrawBatch", "drawBatch(states.data(),count"),
                            ("DrawFixedDeltaBatch", "drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count")):
             with self.subTest(op=op):
-                dispatch = body(apply, f"case d9::Op::{op}:")
+                # The dispatch case itself (an earlier switch lists the same ops without a body).
+                dispatch = body(apply, f"case d9::Op::{op}:{{")
                 draw = f"if (waterMask) gpu->{masked},casterSpans.data(),waterMask);"
                 self.assertLess(dispatch.index(draw), dispatch.index("if(annotated)deliverAnnotations("))
                 self.assertIn("else gpu->draw", dispatch)
@@ -83,7 +85,9 @@ class InPlaceWater(unittest.TestCase):
                         bind.index("if (!fixed) return Reason::DrawState;"))
         copy = body(WATER, "WaterInPlace::Reason WaterInPlace::snapshot(")
         self.assertIn("c.sampleCount != VK_SAMPLE_COUNT_1_BIT || d.sampleCount != VK_SAMPLE_COUNT_1_BIT", copy)
-        self.assertIn("c.format != VK_FORMAT_B8G8R8A8_UNORM || d.format != VK_FORMAT_D32_SFLOAT", copy)
+        # The game's BGRA target, or the film's float targets; depth stays D32.
+        self.assertIn("(c.format != VK_FORMAT_B8G8R8A8_UNORM && c.format != VK_FORMAT_R16G16B16A16_SFLOAT &&\n"
+                      "       c.format != VK_FORMAT_R32G32B32A32_SFLOAT) || d.format != VK_FORMAT_D32_SFLOAT", copy)
         self.assertEqual(copy.count("ctx->copyImage("), 2)
         for dst, aspect, src in (("m_color", "rgb", "color"), ("m_depth", "z", "depth")):
             self.assertIn(f"ctx->copyImage({dst}->image(), {aspect}, {{}}, {src}, {aspect}, {{}},", copy)
@@ -110,8 +114,17 @@ class InPlaceWater(unittest.TestCase):
         restore = body(draw, "const auto bindGameShaders =")
         for stage, stock in (("VERTEX", "fixedVertexShader"), ("FRAGMENT", "fixedPixelShader")):
             self.assertRegex(restore, rf"bindShader<VK_SHADER_STAGE_{stage}_BIT>\([^;]+{stock}->GetShader\(\)")
-        self.assertTrue(draw.rstrip().endswith("drawGeometry();"))
-        self.assertEqual(draw.count("drawGeometry();"), 2)
+        # After the water block the game's geometry is issued once; only the surface-material
+        # timing (1.31.00) brackets it.
+        tail = draw[draw.index("if (waterDraw)"):]
+        tail = tail[tail.index("bindGameShaders();\n  }") + len("bindGameShaders();\n  }"):]
+        self.assertEqual(tail.count("drawGeometry();"), 1)
+        self.assertTrue(tail.rstrip().endswith("drawGeometry();\n  if (materialDraw) owner.materials->endTiming(owner.commands);"))
+        # Water attempt, the game's draw, and the film's coverage erase (zero blend, film only).
+        self.assertEqual(draw.count("drawGeometry();"), 3)
+        erase = body(draw, "const auto eraseCoverage=[&](")
+        self.assertIn("erase.setColorOp(VK_BLEND_FACTOR_ZERO,VK_BLEND_FACTOR_ZERO,VK_BLEND_OP_ADD);", erase)
+        self.assertEqual(erase.count("drawGeometry();"), 1)
         original = source(ROOT / "src/dxvk/dxvk_context.cpp")
         generic = body(original, "void DxvkContext::drawGeneric(")
         single = body(generic, "if (count == 1u)")

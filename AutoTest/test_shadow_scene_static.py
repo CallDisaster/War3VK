@@ -137,7 +137,7 @@ class ShadowSeam(unittest.TestCase):
             self.assertLess(reserve.index(hit), reserve.index("admission->allows("))
         self.assertLess(reserve.index("admission->allows("), reserve.index("reserveSlice("))
         self.assertLess(reserve.rindex("reserveSlice("), reserve.index("admission->accepted("))
-        add = body(self.before_ui, "void ShadowBeforeUi::addCaster(")
+        add = body(self.before_ui, "unsigned ShadowBeforeUi::addCaster(")
         self.assertEqual(add.count("fx::AppendShadowCaster("), 1)
         self.assertIn("if (s.pool.budgetMiss) s.omit(world, cls, part);", add)
         self.assertIn("s.hintSerial + 1 != frameSerial || s.hintMap != mapEpoch || s.hintDevice != deviceEpoch", add)
@@ -415,8 +415,8 @@ class ShadowSeam(unittest.TestCase):
                         entry.index("cSsao->Run(cmd, cInput);"))
         # Host.
         run = body(self.backend, "D3D9Backend::BeforeUiOutcome D3D9Backend::runBeforeUi(")
-        self.assertLess(run.index("owner.shadow->run(list, owner.colorView, owner.depthView, packet, shadow,"),
-                        run.index("owner.beforeUi->run(list, owner.colorView, owner.depthView, packet"))
+        self.assertLess(run.index("owner.shadow->run(list, owner.worldColor(), owner.depthView, packet, shadow,"),
+                        run.index("owner.beforeUi->run(list, owner.worldColor(), owner.depthView, packet"))
         self.assertLess(run.index("owner.context->beginExternalRendering()"), run.index("owner.shadow->run("))
 
     def test_host_invalidates_by_epoch_before_every_run(self):
@@ -427,7 +427,7 @@ class ShadowSeam(unittest.TestCase):
         self.assertIn("gpu->runBeforeUi(scenePacket,shadowPacket,effectFrames+1,sceneTracker.generation+1)",
                       self.host_main)
         self.assertIn("gpu->addShadowCaster(states[casterIndex],caster,hasAlpha?&alpha:nullptr,effectFrames+1,"
-                      "sceneTracker.generation+1,casterSpans[casterIndex])", re.sub(r"\s+", "", self.host_main))
+                      "sceneTracker.generation+1,casterSpans[casterIndex],casterIndex)", re.sub(r"\s+", "", self.host_main))
         backend = body(self.backend, "D3D9Backend::BeforeUiOutcome D3D9Backend::runBeforeUi(")
         self.assertIn("frameSerial, mapEpoch, owner.targetGeneration, m_stats.presentAttempts, "
                       "owner.evidence && owner.evidence->wantsAudit(), boundsCounts);", " ".join(backend.split()))

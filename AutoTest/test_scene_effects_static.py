@@ -195,8 +195,10 @@ class SceneEffectTemplate(unittest.TestCase):
         run = run[:run.index("\n}\n")]
         self.assertIn("requireProfile(", run)
         self.assertIn("owner.context->beginExternalRendering()", run)
-        self.assertIn("owner.beforeUi->run(list, owner.colorView, owner.depthView, packet",
+        # The world colour is the swap-chain colour unless the film's cinema owns a target.
+        self.assertIn("owner.beforeUi->run(list, owner.worldColor(), owner.depthView, packet",
                       run)
+        self.assertIn("worldColor() const {return cinema?cinema->worldColor(colorView):colorView;}", backend)
         self.assertIn("owner.targetGeneration", run)
         # Executors die with the device that created their objects.
         shutdown = backend.index("beforeUi.reset();")

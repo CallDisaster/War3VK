@@ -29,6 +29,9 @@ BINDINGS = {
     "war3_gltf_pbr.frag": {0, 1, 4, 6, 9, 10, 11, 12, 13, 15},
     "war3_gltf_shadow.vert": {0},
     "war3_gltf_shadow.frag": {0, 1, 9, 15},
+    # 1.31.00: the product sky (game sky) shares the nextgen shader list.
+    "warvk_game_sky.frag": {0, 1, 2, 3, 4, 5, 6, 7, 15},
+    "warvk_game_sky_bank.comp": {8},
 }
 
 
@@ -90,10 +93,17 @@ class Nextgen(unittest.TestCase):
 
     def test_off_discovery_and_pipeline_order(self):
         source = (NG / "nextgen_runtime.cpp").read_text(encoding="utf-8")
-        entry = source.split("NextGenRuntime::open(")[1].split("void NextGenRuntime::beginFrame")[0]
+        # Discovery returns no config when there is no file or it is off; the backend builds
+        # the runtime only from a config (and never with the product sky on).
+        entry = source.split("NextGenRuntime::openConfig(")[1].split("void NextGenRuntime::beginFrame")[0]
         self.assertLess(entry.index("if (path.empty()) return"), entry.index("loadConfig("))
-        self.assertLess(entry.index("if (!cfg.enabled) return"), entry.index("make_unique<NextGenRuntime>"))
+        self.assertLess(entry.index("if (!cfg.enabled) return"), entry.index("return cfg;"))
         backend = (HOST / "d3d9_backend.cpp").read_text(encoding="utf-8")
+        self.assertIn("auto cinemaConfig=owner.productSky.enabled ? std::nullopt : cinema::NextGenRuntime::openConfig(windowProcessId);", backend)
+        build = backend.index("owner.cinema=std::make_unique<cinema::NextGenRuntime>(std::move(*cinemaConfig)")
+        self.assertEqual(backend.count("std::make_unique<cinema::NextGenRuntime>("), 1)
+        self.assertLess(backend.rindex("if(cinemaConfig){", 0, build), build)
+        self.assertLess(backend.index("cinema::NextGenRuntime::openConfig("), build)
         self.assertLess(backend.index("->preWater("), backend.index("owner.water->bind("))
         before = backend.split("BeforeUiOutcome D3D9Backend::runBeforeUi")[1]
         markers = ["->preWater(", "owner.shadow->run(", "owner.beforeUi->run(", "cinematic->grade(",

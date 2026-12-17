@@ -33,10 +33,14 @@ class WaterSurfaceContracts(unittest.TestCase):
         host = code("tools/render_host/dxvk_core/shadow_before_ui.cpp")
         run = host.split("ShadowOutcome ShadowBeforeUi::run(", 1)[1]
         self.assertIn("if (waterSurface && inPlaceWater) ++skippedWaterPasses;", run)
-        guarded = re.search(r"if \(waterSurface && !inPlaceWater\)\s*\{([^}]+)\}", run)
+        # The film's actor-only frames draw no water; its protected copy gets a second pass.
+        guarded = re.search(r"if \(waterSurface && !inPlaceWater && !\(cinematic && cinematic->config\.current\.actorOnly\)\)\s*\{"
+                            r"(.*?)\n  \}\n", run, re.S)
         self.assertIsNotNone(guarded)
         self.assertIn("m_state->water->Run(list, input);", guarded[1])
-        self.assertEqual(1, run.count("m_state->water->Run("))
+        self.assertIn("if(protectedView){", guarded[1])
+        self.assertEqual(2, run.count("m_state->water->Run("))
+        self.assertEqual(2, guarded[1].count("m_state->water->Run("))
         self.assertLess(run.index("m_state->pass->Run(list, input);"), guarded.start())
         self.assertLess(guarded.end(), run.index("m_state->volumetric->Run(list, input);"))
 
