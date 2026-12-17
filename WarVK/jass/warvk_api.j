@@ -191,6 +191,24 @@ function WarVKSetCsmTuning takes real depthBias, real blendWidth returns nothing
     call Preloader(payload)
 endfunction
 
+// 镜头远距上限 10000–400000（原版镜头距离与远裁剪的上限）与近裁剪面 1–100；超出范围不生效。
+function WarVKSetCameraLimits takes real maxDistance, real nearClip returns nothing
+    local string payload = "warvk:v1;camera.setLimits" + ";r:" + R2S(maxDistance) + ";r:" + R2S(nearClip)
+    call Preloader(payload)
+endfunction
+
+// 远景装饰物：逗号分隔的四字符物编 ID（区分大小写，最多 16 个），这些装饰物在远处也照画（游戏不再按区块剔除它们）；空字符串清除，换图也会清除。
+function WarVKSetFarDoodadTypes takes string rawcodes returns nothing
+    local string payload = "warvk:v1;doodad.setFarTypes" + ";s:" + rawcodes
+    call Preloader(payload)
+endfunction
+
+// true 不画游戏自己的地面（通行等照旧），供用模型做地面的地图使用。
+function WarVKSetTerrainHidden takes boolean hidden returns nothing
+    local string payload = "warvk:v1;terrain.setHidden" + ";b:" + WarVKBoolToken(hidden)
+    call Preloader(payload)
+endfunction
+
 // modelPath 是地图导入路径/MPQ资源名，不是磁盘路径。支持MDX800全向点光。
 // 注册只建立当前地图规则；自动跟踪现有与以后加载的实例，不凭路径生成悬空灯。
 // enabled=false 退出WarVK接管，保留游戏本身光照；shadows=false保留光照但不投点阴影。

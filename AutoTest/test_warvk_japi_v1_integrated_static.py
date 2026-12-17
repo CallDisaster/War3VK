@@ -91,12 +91,16 @@ class WarVKJapiV1IntegratedStaticTests(unittest.TestCase):
             r'"([birds]*)",\s*[^,]+,\s*(true|false)\}',
             self.runtime,
         )
-        self.assertEqual(len(rows), 122)
+        self.assertEqual(len(rows), 125)
         cpp_commands = {
             name: (carrier, signature)
             for name, carrier, signature, _required in rows
         }
-        self.assertEqual(len(cpp_commands), 122)
+        self.assertEqual(len(cpp_commands), 125)
+        # 1.31.00: the editor's map-settings commands have public wrappers too.
+        self.assertEqual(cpp_commands['camera.setLimits'], ('Preloader','rr'))
+        self.assertEqual(cpp_commands['doodad.setFarTypes'], ('Preloader','s'))
+        self.assertEqual(cpp_commands['terrain.setHidden'], ('Preloader','b'))
         self.assertEqual(cpp_commands['modelPointLights.setEnabled'], ('Preloader','sbb'))
         self.assertEqual(cpp_commands['modelPointLights.count'], ('Hotkey','s'))
         self.assertEqual(cpp_commands['modelPointLights.registered'], ('Hotkey','s'))
