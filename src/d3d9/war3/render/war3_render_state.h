@@ -217,6 +217,10 @@ public:
   static void OnWorldFramePrepareExit();
   static void OnWorldRenderSceneEnter();
   static void OnWorldRenderSceneExit();
+  // A world scene drawn while the runtime is not active yet (a cold save
+  // load before the frame-boundary activation): only the frame stamp that
+  // IsWorldRenderSceneLive reads, none of the per-frame scene flags.
+  static void NoteWorldRenderSceneDrawnBeforeActivation();
 
   static void OnUiDispatch();
   static bool HasUiDispatchThisFrame();

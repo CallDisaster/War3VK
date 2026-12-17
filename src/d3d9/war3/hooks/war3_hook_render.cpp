@@ -2665,6 +2665,10 @@ int __fastcall Hook_WorldRenderScene(void *thisPtr, void *edx) {
       if (native)
         result = native(thisPtr, edx);
     }
+    // The world is on screen: JASS threads that resume before the first
+    // active scene are mid-game runner entries, not a map change (without
+    // the stamp each one reset the shadow session after a cold save load).
+    War3RenderState::NoteWorldRenderSceneDrawnBeforeActivation();
     if (WorldSceneReadyForActivation(thisPtr))
       NoteWar3WorldSceneBeforeActivation();
     return result;

@@ -61,6 +61,15 @@ class SaveLoadActivationStaticTests(unittest.TestCase):
         wish = branch.index("NoteWar3WorldSceneBeforeActivation();")
         self.assertLess(native, wish)
         self.assertIn("WorldSceneReadyForActivation(thisPtr)", branch)
+        # The scene is stamped as live, so runner entries right after a cold load
+        # are not taken for a map change (sandbox 12-17: six session resets).
+        stamp = branch.index("War3RenderState::NoteWorldRenderSceneDrawnBeforeActivation();")
+        self.assertLess(native, stamp)
+        self.assertLess(stamp, wish)
+        state = read("src/d3d9/war3/render/war3_render_state.cpp")
+        note = between(state, "void War3RenderState::NoteWorldRenderSceneDrawnBeforeActivation() {", "}")
+        self.assertIn("g_lastWorldRenderSceneFrameStamp.store(", note)
+        self.assertNotIn("g_worldRenderScene", note)
         # Activation never happens inside the world scene.
         self.assertNotIn("ActivateWar3Runtime", RENDER)
         self.assertNotIn("SetDeviceWorldLightingScope", branch)

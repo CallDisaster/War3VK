@@ -870,6 +870,12 @@ void War3RenderState::OnWorldRenderSceneExit() {
       std::memory_order_relaxed);
 }
 
+void War3RenderState::NoteWorldRenderSceneDrawnBeforeActivation() {
+  g_lastWorldRenderSceneFrameStamp.store(
+      g_presentedFrameSerial.load(std::memory_order_relaxed) + 1u,
+      std::memory_order_relaxed);
+}
+
 void War3RenderState::OnStageExit(int stage) {
   int prevMax = g_maxStageCompletedThisFrame.load(std::memory_order_relaxed);
   while (stage > prevMax && !g_maxStageCompletedThisFrame.compare_exchange_weak(
