@@ -5,6 +5,19 @@
 与各类显卡上的性能尚未验收，接口在 1.22 系列内可能调整，请用功能位 `WARVK_FEATURE_WEATHER`
 判断是否可用。
 
+## 1.31.00 作者须知
+
+产品/JAPI显示1.31.00，Shader API 1.2.0、JASS wire `warvk:v1` 不变，现有地图脚本不用改。`jass/warvk_api.j` 新增三个函数：
+
+- `WarVKSetCameraLimits(maxDistance, nearClip)`：镜头远距上限 10000–400000、近裁剪 1–100，超出范围不生效；
+- `WarVKSetFarDoodadTypes(rawcodes)`：逗号分隔的四字符装饰物类型（如 `"ARrk,LRrk"`，区分大小写，最多 16 个），所在地形分区离开视野后照样画；空字符串清除，换图也会清除；
+- `WarVKSetTerrainHidden(hidden)`：不画游戏自己的地面（64 位渲染），地形仍用于寻路和镜头高度，适合用自建地形模型的地图。
+
+地表材质：地图里放 `WarVK\materials.ini` 和贴图，每个装饰物类型一节，写 `normal=`、`orm=` 等键（64 位渲染）。大几何体：
+WarVK 玩家默认能看到超过 16,384 顶点或 49,152 索引的几何体，**没装 WarVK 的玩家看不到**；要给所有玩家看的地图仍请控制在
+16,000 顶点、48,000 索引以内。Audastra 0.6.0 的 WarVK 插件会生成这些设置和调用，并在几何体超限时提醒。
+玩家需先安装1.31运行时，作者包不包含DLL/Loader。
+
 ## 1.30.00 作者须知
 
 产品/JAPI显示1.30.00，Shader API 1.2.0、JASS wire `warvk:v1` 和命令集合都不变，现有地图脚本不用改。

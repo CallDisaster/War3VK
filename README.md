@@ -1,10 +1,20 @@
-# WarVK 1.30.00
+# WarVK 1.31.00
 
 [简体中文](README_CN.md) · [Changelog](CHANGELOG.md) · [Map-author API](WarVK/README.md) · [Downloads](https://github.com/CallDisaster/War3VK/releases/latest)
 
 WarVK enhances **Warcraft III 1.27a (32-bit)** using a DXVK-derived D3D9-to-Vulkan backend. It adds directional/point shadows, volumetric lighting, local fog, post-processing, diagnostics and a bounded JASS API, without changing map gameplay. Since 1.30 the Vulkan renderer runs in a separate 64-bit process by default, which gives the game's own 32-bit address space about 500 MiB back.
 
-## Changes in 1.30.00
+## Changes in 1.31.00
+
+- **Lighting after loading a save, fixed.** After loading a save from the main menu, WarVK's lighting and shadows could stay off for good (on maps with no computer players and no waiting triggers). WarVK now starts when the world is first drawn after the load, in both the single-process and the 64-bit mode. An outside contributor found the cause and sent a patch; this release reimplements the same idea. Thank you.
+- **KK platform.** The black screen of maps under 64-bit rendering is fixed: the texture size limit went from 1024 to 16384, and textures with levels that were never uploaded now draw (confirmed on KK with 我在峡谷打僵尸). Shadows missing on KK are fixed too: the depth-only clear KK issues after the world is drawn now waits until the shadows are drawn (verified in the sandbox, not yet on KK itself). The full-screen start image is still black; under investigation.
+- **Steadier sun shadows.** The shadow cascades stay fixed in world space and no longer turn with the sun down to a 2° sun, with 68–84% fewer flickering shadow-edge pixels; soft shadows (PCSS) are on by default, with a world-scale penumbra under 64-bit rendering.
+- **Point lights.** They no longer vanish when both sun shadows and the outline are off; a point-light shadow that changes its caster now fades out and in.
+- **For map authors (Audastra 0.6.0's WarVK plug-in writes these).** Surface materials (normal, ORM, detail colour, layered detail, water types; 64-bit rendering); three new JASS functions for camera limits, far doodads and hiding the game's ground; geosets above 16,384 vertices now draw by default (players without WarVK still don't see them).
+- **Experimental.** A physical sky (64-bit rendering, off by default; `physicalSky.enabled=1` in `settings.ini`).
+- Shader API 1.2.0 and JASS wire `warvk:v1` are unchanged; existing map scripts need no change. See the [changelog](CHANGELOG.md) and [1.31.00 notes](docs/RELEASE_1.31.00.md).
+
+### Earlier in 1.30.00
 
 - **64-bit rendering (on by default).** DXVK, the GPU driver, shadows and post-processing moved to a separate 64-bit process, `WarVK\x64\warvk-d3d9-host.exe`; the game process keeps only the game and a thin forwarding layer. Usable space in the game's low 2 GiB after loading, same machine and map: Lost Temple 1033 → 1556 MiB, the large custom map 生与死 481 → 1048 MiB — about 230–240 MiB more than the game's own OpenGL mode; with lighting on it runs 1.6–2.1 times as fast as single-process mode (see the performance report below). It turns on by itself when the player package's `WarVK\x64` folder is present; delete or rename that folder to get the single-process mode of 1.22.03 back. If the 64-bit process cannot start, WarVK falls back by itself.
 - **Shadows per category.** Units, buildings, doodads, destructables and others can each have casting turned off or their shadow length capped; parts that touch the ground (infantry feet, low fences) no longer cast; shadows no longer vanish wholesale with a low camera and many units; the shadows Warcraft bakes into the ground are removed.
@@ -115,7 +125,7 @@ The old path did not "wait a fixed 5 ms per frame"; reading back the back buffer
 - Only verified executable/Game.dll signatures are supported; unknown layouts are not guessed.
 
 1. Fully exit Warcraft III and the editor; back up any existing `d3d9.dll` separately.
-2. Extract all of **WarVK-1.30.00-win32.zip** into the folder of `war3.exe`: `d3d9.dll` and the `WarVK` folder (with `x64` inside) should sit right beside `war3.exe`.
+2. Extract all of **WarVK-1.31.00-win32.zip** into the folder of `war3.exe`: `d3d9.dll` and the `WarVK` folder (with `x64` inside) should sit right beside `war3.exe`.
 3. Start normally. `warvk-d3d9-host.exe` under Task Manager's Details means 64-bit rendering is on; each start's logs are in `WarVK\logs`.
 4. Press **Ctrl+F1** for settings and Render Stats. Normal optimizations do not require recording.
 
@@ -141,6 +151,7 @@ The separate **author-kit** ZIP contains JASS/YDWE integration, not a runtime DL
 - Not every JASS wrapper is implemented or exhaustively runtime-tested. Check capability/error results and [author notes](WarVK/README.md).
 - **64-bit rendering limits.** Keep anti-aliasing (MSAA) off. If the 64-bit process fails while playing, the game exits; it cannot switch back to the single-process mode mid-game. Alt-Tab, resizing by dragging, restoring from minimized and changing display scaling while running have no automated tests. Full screen supports only the primary display's current resolution; windowed mode is the safer start. The picture is slightly brighter than in the single-process mode and shadows tear now and then; neither cause is found yet. Water reflects only what is on screen.
 - The first map after installing may stall for a few seconds while the driver compiles the shadow shaders for the first time; later starts do not. When a map fades through white or another colour, shadows float above that colour.
+- **KK platform**: the full-screen start image is still black, under investigation; the KK shadow fix is verified only in the sandbox.
 - Isolated automated tests ran on a single NVIDIA RTX 4060 Ti; this formal build has no player acceptance yet.
 - **Excluded:** automatic native-model point-light takeover and unapproved culling/Consume experiments. Existing explicit author-created point lights remain supported.
 
@@ -152,7 +163,7 @@ Fully exit before restoring the backed-up DLL. To stop using 64-bit rendering fo
 
 ## Development / licensing
 
-Product/JAPI display: **1.30.00**; subsequent fixes retain the 1.30 numbering series. External Shader API remains **1.2.0**, JASS wire remains **warvk:v1**; existing scripts do not need an ABI migration.
+Product/JAPI display: **1.31.00**; subsequent fixes retain the 1.31 numbering series. External Shader API remains **1.2.0**, JASS wire remains **warvk:v1**; existing scripts do not need an ABI migration.
 
 Runtime code: `src/d3d9/`; Warcraft integration: `src/d3d9/war3/`; shaders: `subprojects/war3fx/`; author integration: `WarVK/`; tests: `AutoTest/`. Use pinned dependencies and explicit release options, not an old diagnostic build directory. See [release scope](docs/RELEASE_1.30.00.md).
 

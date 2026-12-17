@@ -12,7 +12,7 @@ import zipfile
 from package_v122_release_candidate import identity, pe_tables, create_text
 from release_v122_package_audit import _pe_identity
 
-VERSION = '1.30.00'
+VERSION = '1.31.00'
 # Since 1.30 the player package carries the 64-bit renderer: with WarVK/x64 beside
 # d3d9.dll the product starts it by itself (src/d3d9/war3/platform/war3_proxy_auto.cpp).
 X64 = 'WarVK/x64'
