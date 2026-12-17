@@ -12570,11 +12570,16 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
 #ifdef _WIN64
     // 12-14 diagnostics, on the frames of the 12-09 receiver line: the depth
     // facts the receiver's early returns test (viewport depth range, the far
-    // clear value and whether it was inferred, the raw depth quantum).
+    // clear value and whether it was inferred, the raw depth quantum). Only
+    // with WARVK_D3D9_HOST_DIAG_DEPTH=1.
     {
+      static const bool s_depthDiag = [] {
+        const char *v = std::getenv("WARVK_D3D9_HOST_DIAG_DEPTH");
+        return v && *v && !(v[0] == '0' && !v[1]);
+      }();
       static uint64_t s_receiverDepthLogs = 0;
-      const uint64_t n = s_receiverDepthLogs++;
-      if (n < 3 || n % 1200u == 0u)
+      const uint64_t n = s_depthDiag ? s_receiverDepthLogs++ : 1u;
+      if (s_depthDiag && (n < 3 || n % 1200u == 0u))
         Logger::info(str::format("WarVK host receiver depth: n=", n, " frame=", input.frameSerial,
             " minZ=", vp.MinZ, " maxZ=", vp.MaxZ, " clearRaw=", receiverClearRaw,
             " clearKnown=", receiverClearKnown ? 1 : 0, " quantum=", ubo.depthContract.z,

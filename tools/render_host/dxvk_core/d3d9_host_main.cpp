@@ -508,6 +508,11 @@ struct Session {
   // are logged in order. Every clear is also counted by where it falls.
   struct DepthDiag {
     static constexpr uint32_t Columns=5,Rows=7;
+    // The probes wait for the GPU, so they are a player's opt-in for a report
+    // (WarVK_EvidenceStart.cmd); the phase tracking below is always on: the
+    // deferred depth clear needs it.
+    static bool EnvOn(const char* name){const char* v=std::getenv(name);return v&&*v&&!(v[0]=='0'&&!v[1]);}
+    const bool enabled=EnvOn("WARVK_D3D9_HOST_DIAG_DEPTH");
     uint64_t scenes=0;   // world scenes entered
     bool sampled=false;  // the next (or current) world scene is probed
     bool sceneSeen=false;
@@ -571,7 +576,7 @@ struct Session {
           +" | clear totals (full+regions):"+totals);
       }
       events.clear();
-      if(sceneSeen||!sampled)sampled=Wanted(scenes+1);
+      if(sceneSeen||!sampled)sampled=enabled&&Wanted(scenes+1);
       sceneSeen=false;phase=0;
     }
   } depthDiag;
@@ -630,6 +635,8 @@ struct Session {
   // frame); on the frames before the first world scene, every 120th, the
   // colour target at a grid and the frame's draw counts.
   struct BigTexDiag {
+    // Off unless WARVK_D3D9_HOST_DIAG_BIGTEX=1: the colour probes wait for the GPU.
+    const bool enabled=DepthDiag::EnvOn("WARVK_D3D9_HOST_DIAG_BIGTEX");
     std::unordered_map<uint32_t,uint32_t> slotToId; // big texture slots
     std::unordered_map<uint32_t,uint32_t> lines;    // id -> lines logged
     std::unordered_map<uint32_t,uint64_t> draws;    // id -> draws sampling it
@@ -697,6 +704,7 @@ struct Session {
   // Before Present: on frames before the first world scene or that drew a
   // big texture, every 120th (and the first three), the colour target.
   void bigTexPresent() {
+    if(!bigTex.enabled)return;
     ++bigTex.presents;
     const uint64_t frameDraws=gpu->stats().draws-bigTex.drawsAtPresent;
     const bool candidate=depthDiag.scenes==0||bigTex.bigDrawsThisFrame>0;
@@ -1020,7 +1028,7 @@ struct Session {
         ++backendCalls;gpu->createTexture2D(index,layout);commit(d9::Type::Texture,index,layout.bytes,layout.width,layout.height);
         entries[ref.id].textureLayout=layout;adopt(entries[ref.id],std::move(content));
         bigTex.slotToId.erase(index);
-        if(std::max(layout.width,layout.height)>textureKeepMax) {
+        if(bigTex.enabled&&std::max(layout.width,layout.height)>textureKeepMax) {
           bigTex.slotToId[index]=ref.id;bigTex.uploads[ref.id]=0;bigTex.reads[ref.id]=0;bigTex.draws[ref.id]=0;bigTex.lines[ref.id]=0;
           char text[200];std::snprintf(text,sizeof text,"create id=%u gen=%u slot=%u %ux%u fmt=%u levels=%u present=%llu",
             ref.id,ref.generation,index,layout.width,layout.height,layout.format,layout.levels,(unsigned long long)bigTex.presents);
@@ -1051,7 +1059,7 @@ struct Session {
         if(!e->content.empty())d9::PatchTextureLayout(e->textureLayout,region,textureUpload.data(),e->content.data());
         if(d9::FullTextureLevel(e->textureLayout,region))e->initializedLevels|=1u<<region.level;
         e->uploaded=e->initializedLevels==((1u<<e->textureLayout.levels)-1);
-        if(std::max(e->textureLayout.width,e->textureLayout.height)>textureKeepMax) {
+        if(bigTex.enabled&&std::max(e->textureLayout.width,e->textureLayout.height)>textureKeepMax) {
           const auto n=++bigTex.uploads[ref.id];
           if(bigTex.want(ref.id,n,200)) {
             char text[200];std::snprintf(text,sizeof text,"upload id=%u n=%llu level=%u rect=%u,%u %ux%u bytes=%u rev=%u present=%llu phase=%u ",
@@ -1092,7 +1100,7 @@ struct Session {
             Require(levelReadback.bytes.size()==limit,"texture level readback size");
             levelReadback.ref=ref;levelReadback.level=level;levelReadback.revision=e->textureRevision;
             ++textureReadbacks;textureReadbackBytes+=limit;
-            {
+            if(bigTex.enabled) {
               const auto n=++bigTex.reads[ref.id];
               if(bigTex.want(ref.id,n,50)) {
                 char text[160];std::snprintf(text,sizeof text,"readback id=%u n=%llu level=%u bytes=%u rev=%u present=%llu phase=%u ",
