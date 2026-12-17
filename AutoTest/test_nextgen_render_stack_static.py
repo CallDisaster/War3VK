@@ -67,7 +67,7 @@ class Nextgen(unittest.TestCase):
     def test_registered_shaders_compile_validate_and_match_host_abi(self):
         compiler, validator = shutil.which("glslangValidator"), shutil.which("spirv-val")
         self.assertTrue(compiler and validator, "Vulkan SDK Bin must be on PATH")
-        meson = (FX.parent / "meson.build").read_text().split("war3fx_nextgen_shaders =")[1]
+        meson = (FX.parent / "meson.build").read_text(encoding="utf-8").split("war3fx_nextgen_shaders =")[1]
         self.assertEqual(set(re.findall(r"'shaders/([^']+)'", meson)), set(BINDINGS))
         with tempfile.TemporaryDirectory() as tmp:
             for filename, expected in BINDINGS.items():
@@ -116,8 +116,8 @@ class Nextgen(unittest.TestCase):
 
     def test_release_water_has_no_extra_descriptor(self):
         ff = ROOT / "src/d3d9/shaders"
-        stock = (ff / "d3d9_fixed_function_frag.frag").read_text().replace("void main()", "void gameFixedFunction()")
-        template = (FX / "war3_water_in_place.frag.in").read_text()
+        stock = (ff / "d3d9_fixed_function_frag.frag").read_text(encoding="utf-8").replace("void main()", "void gameFixedFunction()")
+        template = (FX / "war3_water_in_place.frag.in").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "water.frag"
             source.write_text(template.replace("@FIXED_FUNCTION@",stock), encoding="utf-8")
