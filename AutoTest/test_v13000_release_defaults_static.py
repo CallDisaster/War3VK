@@ -41,7 +41,13 @@ class EvidenceDefaultTests(unittest.TestCase):
         text = data.decode("ascii")
         self.assertTrue(text.startswith("@echo off\r\n"))
         self.assertIn('set "WARVK_D3D9_EVIDENCE=1"', text)
-        self.assertIn('start "" /D "%~dp0" "%~dp0war3.exe" %*', text)
+        # 1.31.00: the game's arguments pass through, except "diag", which
+        # turns on the x64 host's depth and big-texture diagnostics.
+        self.assertIn('start "" /D "%~dp0" "%~dp0war3.exe"%WARVK_GAME_ARGS%', text)
+        self.assertIn('if /I "%~1"=="diag" (', text)
+        self.assertIn('set "WARVK_D3D9_HOST_DIAG_DEPTH=1"', text)
+        self.assertIn('set "WARVK_D3D9_HOST_DIAG_BIGTEX=1"', text)
+        self.assertIn('set WARVK_GAME_ARGS=%WARVK_GAME_ARGS% %1', text)
 
     def test_player_x64_config_is_the_empty_one(self):
         conf = read("tools/player/x64/dxvk.conf")
