@@ -31,10 +31,13 @@ void operator delete(void* p,size_t) noexcept { std::free(p); }
 namespace dxvk { void Logger::info(const std::string&) {} void Logger::err(const std::string&) {}
 void Logger::warn(const std::string&) {} }
 
-namespace {
-using namespace dxvk::war3::game;
+// Outside the unnamed namespace: GCC gives a variable there a mangled local name
+// even under extern "C", and the naked stub jumps through it by its C name.
 extern "C" void* testFirstRecord;
 void* testFirstRecord=nullptr;
+
+namespace {
+using namespace dxvk::war3::game;
 // Supply one terrain visitor at the real first-record gate. This executes
 // the original mark, object gates, append and loop exit in the mapped image.
 __attribute__((naked)) void __thiscall terrainDone(Byte*,void*) {
