@@ -158,6 +158,23 @@ public:
  */
 void ActivateWar3Runtime(uintptr_t gameBase, const char *source);
 
+/**
+ * @brief A world scene was ready while the runtime was not active.
+ *
+ * A cold save load runs no JASS `main`, so MainRunner never activates the
+ * runtime (no lighting or shadows until some JASS thread resumes). The
+ * world-scene hook only records the wish here; activation itself waits for
+ * the next frame boundary.
+ */
+void NoteWar3WorldSceneBeforeActivation();
+
+/**
+ * @brief Frame boundary: after Present in process, at the Present observer in
+ * proxy mode. Activates the runtime when a world scene asked for it and
+ * MainRunner did not activate it first (both share the activation guard).
+ */
+void ActivateWar3RuntimeAtFrameBoundary();
+
 // The native table can be initialized multiple times per map. These hooks
 // publish at most one shadow-session reset request after each completed
 // MainRunner; Present remains the only owner that applies GPU retirement.

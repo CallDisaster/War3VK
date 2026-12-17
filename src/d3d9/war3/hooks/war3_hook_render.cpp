@@ -36,6 +36,7 @@
 #include "../render/war3_shadow_lifecycle.h"
 #include "../render/war3_shadow_runtime_bridge.h"
 #include "../render/war3_visible_renderables.h"
+#include "../native/war3_native_renderer.h"
 #include "../platform/war3_native_device_resolver.h"
 #include "../platform/war3_runtime_bootstrap.h"
 #include "../state/war3_render_state.h"
@@ -2609,6 +2610,27 @@ static void SetDeviceWorldLightingScope(bool inWorld) {
   });
 }
 
+// A world worth activating for: the world frame is shown, has a camera, and
+// a game is running (CGameWar3::game_state). The menu and the loading screen
+// fail one of these.
+static bool WorldSceneReadyForActivation(void *worldFrame) {
+  using World = ::war3::native::CWorldFrameWar3;
+  uint32_t visible = 0;
+  void *camera = nullptr;
+  if (!worldFrame ||
+      !SafeReadU32(worldFrame, offsetof(World, worldFrameVisible), visible) ||
+      visible == 0 ||
+      !SafeReadPtr(worldFrame, offsetof(World, camera), camera) || !camera)
+    return false;
+  const auto gameBase = reinterpret_cast<uintptr_t>(::GetModuleHandleA("Game.dll"));
+  void *game = nullptr;
+  void *state = nullptr;
+  return gameBase &&
+         SafeReadPtr(reinterpret_cast<const void *>(gameBase),
+                     GetWar3HookAddressBook127a().gameWar3, game) && game &&
+         SafeReadPtr(game, offsetof(CGameWar3, game_state), state) && state;
+}
+
 int __fastcall Hook_WorldRenderScene(void *thisPtr, void *edx) {
   MarkWorldFrameThread();
   auto perfScope = MakeRenderHookFrameScope("Hook_WorldRenderScene");
@@ -2627,6 +2649,25 @@ int __fastcall Hook_WorldRenderScene(void *thisPtr, void *edx) {
       return g_originalWorldRenderScene(thisPtr, edx);
     }
     return 0;
+  }
+
+  // Not active yet: a cold save load (no JASS main, so no MainRunner) or the
+  // frames after a game exit. Draw the native scene only; on a ready world,
+  // ask for activation at the next frame boundary, never inside this scene.
+  if (!g_war3_runtime_activated.load(std::memory_order_acquire)) {
+    int result = 0;
+    {
+      auto nativeScope =
+          MakeRenderHookFrameScope("Hook_WorldRenderScene/NativeBeforeActivation");
+      War3HotHookBoundaryScope nativeHotHooks;
+      const auto native = g_trampolineWorldRenderScene
+          ? g_trampolineWorldRenderScene : g_originalWorldRenderScene;
+      if (native)
+        result = native(thisPtr, edx);
+    }
+    if (WorldSceneReadyForActivation(thisPtr))
+      NoteWar3WorldSceneBeforeActivation();
+    return result;
   }
 
   War3RenderState::OnWorldRenderSceneEnter();
@@ -5141,6 +5182,24 @@ static void RegisterRenderPerfHookCatalog(
 #undef WAR3_RENDERPERF_DESCRIPTOR
 }
 
+bool War3HookRender::InstallWorldSceneHook(uintptr_t gameBase) {
+  static std::mutex installMutex;
+  static bool installed = false;
+  const std::lock_guard<std::mutex> lock(installMutex);
+  if (installed)
+    return true;
+  auto *target = reinterpret_cast<LPVOID>(
+      gameBase + GetWar3HookAddressBook127a().worldRenderScene);
+  if (!gameBase || !IsExecutableRange(target, 1))
+    return false;
+  g_originalWorldRenderScene = reinterpret_cast<WorldRenderSceneFn>(target);
+  installed = InstallMinHook(
+      target, reinterpret_cast<LPVOID>(&Hook_WorldRenderScene),
+      reinterpret_cast<LPVOID *>(&g_trampolineWorldRenderScene),
+      "Render", "WorldRenderScene", false, false);
+  return installed;
+}
+
 void War3HookRender::Install(uintptr_t gameBase) {
   const auto &book = GetWar3HookAddressBook127a();
   RegisterRenderPerfHookCatalog(book);
@@ -5163,7 +5222,6 @@ void War3HookRender::Install(uintptr_t gameBase) {
 
   LPVOID renderDispatcherAddr = resolveCode(book.renderDispatcher);
   LPVOID worldFrameUpdateAddr = resolveCode(book.worldFrameUpdateAndPreparePasses);
-  LPVOID worldRenderSceneAddr = resolveCode(book.worldRenderScene);
   LPVOID sceneSubmitBatchAddr = resolveCode(book.sceneSubmitBatch);
   LPVOID worldDispatchAddr = resolveCode(book.worldDispatch);
   LPVOID worldObjectsGroupAddr = resolveCode(book.worldObjectsRenderGroup);
@@ -5340,8 +5398,6 @@ void War3HookRender::Install(uintptr_t gameBase) {
       reinterpret_cast<RenderDispatcherFn>(renderDispatcherAddr);
   g_originalWorldFrameUpdate =
       reinterpret_cast<WorldFrameUpdateAndPreparePassesFn>(worldFrameUpdateAddr);
-  g_originalWorldRenderScene =
-      reinterpret_cast<WorldRenderSceneFn>(worldRenderSceneAddr);
   g_originalSceneSubmitBatch =
       reinterpret_cast<SceneSubmitBatchFn>(sceneSubmitBatchAddr);
   g_originalWorldDispatch =
@@ -5603,10 +5659,8 @@ void War3HookRender::Install(uintptr_t gameBase) {
     WAR3_RENDERPERF_WORLD_PREPARE_CORE_HOOKS(
         WAR3_MARK_RENDERPERF_CATALOG_HOOK)
   }
-  InstallMinHook(worldRenderSceneAddr,
-                 reinterpret_cast<LPVOID>(&Hook_WorldRenderScene),
-                 reinterpret_cast<LPVOID *>(&g_trampolineWorldRenderScene),
-                 "Render", "WorldRenderScene", false, false);
+  // Usually already in place since bootstrap; a second install is a no-op.
+  InstallWorldSceneHook(gameBase);
   InstallMinHook(sceneSubmitBatchAddr,
                  reinterpret_cast<LPVOID>(&Hook_SceneSubmitBatch),
                  reinterpret_cast<LPVOID *>(&g_trampolineSceneSubmitBatch),

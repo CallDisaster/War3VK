@@ -35143,8 +35143,12 @@ HRESULT STDMETHODCALLTYPE D3D9DeviceEx::PresentEx(const RECT *pSourceRect,
   }
   }
 
-  return m_implicitSwapchain->Present(
+  const HRESULT presentResult = m_implicitSwapchain->Present(
       pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion, dwFlags);
+  // After the frame left: a world scene drawn without JASS main (cold save
+  // load) asked for the runtime; MainRunner may have come first.
+  ActivateWar3RuntimeAtFrameBoundary();
+  return presentResult;
 }
 
 HRESULT STDMETHODCALLTYPE D3D9DeviceEx::CreateRenderTargetEx(

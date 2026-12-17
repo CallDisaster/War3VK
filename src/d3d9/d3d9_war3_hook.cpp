@@ -81,6 +81,15 @@ dxvk::war3::reimpl::GxCleanupFn g_renderQueueGxCleanup78 = nullptr;
 // 生命周期域共享状态（由 War3HookLifecycle 使用）。
 thread_local bool s_inMainRunner = false;
 std::atomic<bool> g_war3_runtime_activated{false};
+// Set by the world-scene hook before activation (cold save load), consumed at
+// the next frame boundary.
+static std::atomic<bool> s_worldSceneActivationWanted{false};
+// Frame boundaries without a ready world scene since the runtime went
+// inactive. A cold save load shows its loading screen first; the last frames
+// of a game that just ended (its world may still draw after the leave event)
+// must not activate the runtime again for that game.
+static std::atomic<uint32_t> s_framesWithoutWorldBeforeActivation{0};
+static constexpr uint32_t kWorldSceneActivationGapFrames = 8u;
 
 namespace {
 
@@ -406,6 +415,7 @@ void ResetWar3RuntimeState() {
   // apply after the final BeforeUi boundary. GPU-owned caches and Arena
   // generations must never be rewound from this callback.
   s_mapTransitionGate.onGameExit();
+  s_worldSceneActivationWanted.store(false, std::memory_order_release);
   g_war3_runtime_activated.store(false, std::memory_order_release);
   // Keep active-device lookup, request publication, destructor revocation and
   // the no-owner CPU fallback in one publication transaction. This prevents
@@ -521,6 +531,43 @@ void ObserveWar3MainRunnerEnter(const char *source) {
 
 void ObserveWar3MainRunnerComplete() {
   s_mapTransitionGate.onMainRunnerComplete();
+}
+
+void NoteWar3WorldSceneBeforeActivation() {
+  s_worldSceneActivationWanted.store(true, std::memory_order_release);
+}
+
+void ActivateWar3RuntimeAtFrameBoundary() {
+  const bool wanted =
+      s_worldSceneActivationWanted.load(std::memory_order_acquire) &&
+      s_worldSceneActivationWanted.exchange(false, std::memory_order_acq_rel);
+  // MainRunner came first (or no game since): nothing to do.
+  if (g_war3_runtime_activated.load(std::memory_order_acquire)) {
+    s_framesWithoutWorldBeforeActivation.store(0u, std::memory_order_relaxed);
+    return;
+  }
+  const uint32_t gap =
+      s_framesWithoutWorldBeforeActivation.load(std::memory_order_relaxed);
+  if (!wanted) {
+    if (gap < kWorldSceneActivationGapFrames)
+      s_framesWithoutWorldBeforeActivation.store(gap + 1u, std::memory_order_relaxed);
+    return;
+  }
+  // A world right after the runtime went inactive: the game that just ended.
+  if (gap < kWorldSceneActivationGapFrames)
+    return;
+  const uintptr_t gameBase = GetGameDllBase();
+  if (!gameBase)
+    return;
+  static std::atomic<uint32_t> s_count{0};
+  const uint32_t n = s_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
+  Logger::info(str::format(
+      "WarVK runtime activation at a frame boundary: a world scene was drawn"
+      " without JASS main (save load) n=", n));
+  ActivateWar3Runtime(gameBase, "WorldSceneAtFrameBoundary");
+  // The same map-change gate a completed MainRunner arms.
+  if (g_war3_runtime_activated.load(std::memory_order_acquire))
+    ObserveWar3MainRunnerComplete();
 }
 
 /**
@@ -981,8 +1028,18 @@ void War3Hook::InstallHooks(IDirect3DDevice9 *device) {
   const auto lifeToken = BeginStartupStage(StartupStage::LifecycleHookInstallation);
   dxvk::war3::hooks::War3HookLifecycle::Install(gameInfo.base);
   EndStartupStage(StartupStage::LifecycleHookInstallation, lifeToken);
-  if (!bootstrapMinimal)
+  if (!bootstrapMinimal) {
     war3::native_light::Install(gameInfo.base);
+    // A cold save load runs no JASS main: the world-scene hook goes in now so
+    // its first ready scene can ask for activation (both modes).
+    if constexpr (dxvk::war3::internal::kWar3RenderHookEnabled &&
+                  dxvk::war3::internal::kNativeWorldFrameBoundaryHooksEnabled) {
+      const bool armed =
+          war3::hooks::War3HookRender::InstallWorldSceneHook(gameInfo.base);
+      Logger::info(str::format("WarVK save-load activation fallback: world-scene hook ",
+                               armed ? "installed" : "NOT installed"));
+    }
+  }
   if constexpr (dxvk::war3::internal::kWar3ModelHookEnabled &&
                 dxvk::war3::internal::kShadowRuntimeModelBootstrapHookEnabled) {
     // owner/source provenance 现在已经收敛到“可能发生在 ActivateWar3Runtime

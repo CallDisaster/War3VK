@@ -66,6 +66,16 @@ public:
   static void Install(uintptr_t gameBase);
 
   /**
+   * @brief Installs only the world-scene hook, at bootstrap (both modes).
+   *
+   * Before the runtime is active it draws the native scene and, on a ready
+   * world, asks for activation at the next frame boundary: a cold save load
+   * runs no JASS main, so MainRunner never activates the runtime. Install()
+   * reuses this hook. Returns true when the hook is in place.
+   */
+  static bool InstallWorldSceneHook(uintptr_t gameBase);
+
+  /**
    * @brief 获取 DispatchSpecial trampoline。
    * @return 原函数 trampoline 地址。
    */

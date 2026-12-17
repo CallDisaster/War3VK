@@ -18,6 +18,7 @@
 #include "../tools/war3_frame_capture.h"
 // War3ShadowLifecycleDiagnostics only: a value type. No device symbol is used.
 #include "../../d3d9_device.h"
+#include "../../d3d9_war3_hook.h"
 #include "../../../util/log/log.h"
 #include "../../../util/util_string.h"
 
@@ -176,6 +177,9 @@ void ObservePresent(IDirect3DDevice9* device) {
   War3RenderState::SetShadowSemanticTrackingEnabled(CastersWanted());
   render::War3Renderer::instance().BeginFrame();
   render::ExecBatchProcessor::ResetFrameCaches();
+  // Last, after the frame's records and the boundary state: a world scene
+  // drawn without JASS main (cold save load) asked for the runtime.
+  ActivateWar3RuntimeAtFrameBoundary();
 }
 
 void ObserveResized(IDirect3DDevice9* device, uint32_t previousWidth, uint32_t previousHeight,
