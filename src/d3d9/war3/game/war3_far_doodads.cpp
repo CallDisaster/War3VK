@@ -18,6 +18,15 @@ void ResetFarTypes() {}
 #include <mutex>
 #include <vector>
 
+// The naked stubs below jump through these by their C names. GCC gives a
+// variable in an unnamed namespace a mangled local name even under extern
+// "C" (clang keeps the C name), so they stay outside it.
+extern "C" {
+void* w1FarEnd=nullptr;
+void* w1FarGate=nullptr;
+void* w1FarMark=nullptr;
+}
+
 namespace dxvk::war3::game {
 namespace {
 using Byte=uint8_t;
@@ -39,11 +48,6 @@ std::mutex setup;
 Byte* base=nullptr;
 using Scan=void (__thiscall*)(Byte*,void*);
 Scan original=nullptr;
-extern "C" {
-void* w1FarEnd=nullptr;
-void* w1FarGate=nullptr;
-void* w1FarMark=nullptr;
-}
 struct Visit { Registration* reg; Byte* owner; size_t cursor; };
 thread_local Visit* current=nullptr;
 constexpr unsigned enter=0x75ddf0, mark=0x75df1b, finish=0x75e0a9;
