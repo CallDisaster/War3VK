@@ -55,7 +55,7 @@ class ReleaseArchiveTests(unittest.TestCase):
         auto = (repo / 'src/d3d9/war3/platform/war3_proxy_auto.cpp').read_text(encoding='utf-8')
         for name in ('warvk-d3d9-front.dll', 'warvk-d3d9-host.exe', 'dxvk.conf'):
             self.assertIn(name, auto)
-        self.assertEqual(FRONT_SHA256, '14E995B67B7435ABB5535F0019E855077D5F50EEBD602885CA0D0C0600609AB4')
+        self.assertEqual(FRONT_SHA256, '5D7D832CCCEE6778E220241E63CBFEFABACC36BFD32D3945E6A9C90873C8B573')
         self.assertEqual(foreign_imports(['KERNEL32.dll', 'api-ms-win-crt-runtime-l1-1-0.dll', 'USER32.dll']), [])
         self.assertEqual(foreign_imports(['KERNEL32.dll', 'libc++.dll', 'libwinpthread-1.dll']),
                          ['libc++.dll', 'libwinpthread-1.dll'])
