@@ -200,6 +200,13 @@ Mode Discover() {
   SetIfUnset(L"DXVK_LOG_PATH", logs);
   if (IsFile(kit + L"\\dxvk.conf"))
     SetIfUnset(kConfigFile, kit + L"\\dxvk.conf");
+  // A player asked to report a picture fault: WarVK\x64\diag.txt turns on the
+  // host's depth and big-texture diagnostics (WarVK_EvidenceStart.cmd diag
+  // does the same; platforms that start war3.exe themselves need the file).
+  if (IsFile(kit + L"\\diag.txt")) {
+    SetIfUnset(L"WARVK_D3D9_HOST_DIAG_DEPTH", L"1");
+    SetIfUnset(L"WARVK_D3D9_HOST_DIAG_BIGTEX", L"1");
+  }
   const std::wstring cache = root + L"\\WarVK\\cache";
   if (MakeDirectory(cache))
     SetIfUnset(kShaderCache, cache);
