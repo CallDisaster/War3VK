@@ -56,7 +56,8 @@ int wmain(int argc,wchar_t** argv) {
         case 12:changedDraw.resources[3]={0,1};break;
         case 13:changedDraw.resources[2]={0,1};break;
         case 14:changedDraw.resources[3]=r.refs[3];changedDraw.resources[4]=r.refs[4];break;
-        case 15:changedDraw.state.viewport.Width=0;break;
+        // Any extent is taken since 12-18 (as the in-process device); a reversed depth range is not.
+        case 15:changedDraw.state.viewport.MinZ=0.75f;changedDraw.state.viewport.MaxZ=0.25f;break;
         case 16:changedDraw.state.stride=1;break;
         case 17:changedDraw.state.startIndex=UINT32_MAX;break;
         case 18:changedDraw.state.primitiveCount=0;break;
@@ -78,6 +79,21 @@ int wmain(int argc,wchar_t** argv) {
       h=Raw::Header(d9::Op::DrawFixed);h.payloadBytes=uint32_t(valid.size());r.call(h,valid.data());
       r.call(Raw::Header(d9::Op::Readback),nullptr,image.data(),uint32_t(image.size()));
       Pixels(evidence,image.data(),64*4,r.color);++recovered;
+    }
+    // Since 12-18 a viewport outside the target is taken, as by the in-process
+    // device, and draws nothing there: an empty one, and one past the right
+    // edge (a KK map moves the unit portrait off screen).
+    unsigned offTargetDraws=0;uint64_t offTargetUnchanged=0;
+    for(unsigned test=0;test<2;++test) {
+      h=Raw::Header(d9::Op::Clear);h.args[0]=ClearColor;h.args[1]=d9::FloatBits(1);h.args[2]=D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER;r.call(h);
+      auto offDraw=draw;
+      if(test==0)offDraw.state.viewport.Width=0;
+      else {offDraw.state.viewport.X=64+10;offDraw.state.viewport.Width=16;}
+      const auto packet=d9::EncodeFixedDraw(offDraw,state);
+      h=Raw::Header(d9::Op::DrawFixed);h.payloadBytes=uint32_t(packet.size());r.call(h,packet.data());++offTargetDraws;
+      std::array<uint8_t,64*64*4> image{};r.call(Raw::Header(d9::Op::Readback),nullptr,image.data(),uint32_t(image.size()));
+      for(unsigned i=0;i<64*64;++i){DWORD color=0;std::memcpy(&color,image.data()+4*i,4);
+        Require(color==ClearColor,"off-target viewport drew inside the target");++offTargetUnchanged;}
     }
     // Batched fixed draws: every entry is validated before the first records,
     // so a bad last entry leaves no rendered prefix. An asynchronous refusal is
@@ -110,7 +126,7 @@ int wmain(int argc,wchar_t** argv) {
         case 8:entry=0;changedDraw.resources[3]=r.refs[3];changedDraw.resources[4]=r.refs[4];break;
         // Decoded and resolved, refused only by the backend's all-entry prepare.
         case 9:changedDraw.state.primitiveCount=0;break;
-        case 10:changedDraw.state.viewport.Width=0;break;
+        case 10:changedDraw.state.viewport.MinZ=0.75f;changedDraw.state.viewport.MaxZ=0.25f;break;
         case 11:batch.back()=1;reencode=false;break; // Last entry's unused light is noncanonical.
       }
       if(reencode){const auto bad=d9::EncodeFixedDraw(changedDraw,changedState);std::copy(bad.begin(),bad.end(),batch.begin()+entry*d9::FixedDrawBytes);}
@@ -533,6 +549,7 @@ int wmain(int argc,wchar_t** argv) {
     r.call(Raw::Header(d9::Op::Finish));r.connection.reset();Desktop(options);
     std::printf("{\"schema\":\"warvk-fixed-rejection/v1\",\"ok\":true,\"normalBeforeRejection\":36,\"rejected\":%u,\"recoveries\":%u,"
       "\"unchangedPixels\":%llu,\"recoveryPixelChecks\":%u,\"pixelFailures\":%u,"
+      "\"offTargetDraws\":%u,\"offTargetUnchangedPixels\":%llu,"
       "\"textureRejected\":%u,\"textureRecoveries\":%u,\"samplerRejected\":%u,\"samplerRecoveries\":%u,\"effectsRejected\":%u,\"effectsRecoveries\":%u,\"stagesRejected\":%u,\"stagesDraws\":%u,"
       "\"fixedBatchAsync\":%s,\"fixedBatchRejected\":%u,\"fixedBatchRecoveries\":%u,\"fixedBatchDraws\":%u,\"fixedBatchUnchangedPixels\":%llu,"
       "\"contentRetain\":%s,\"contentRejected\":%u,\"contentReads\":%u,\"contentReadBytes\":%llu,"
@@ -541,7 +558,7 @@ int wmain(int argc,wchar_t** argv) {
       "\"payloadRejected\":%u,\"payloadDraws\":%u,\"payloadUploads\":%u,\"payloadChunks\":%u,\"payloadChunkBytes\":%llu,"
       "\"payloadReads\":%u,\"payloadReadBytes\":%llu,\"payloadReleases\":%u,\"payloadRefs\":%u,\"payloadRefusedRefs\":%u,"
       "\"payloadAborted\":%u,\"payloadRevision\":%llu,"
-      "\"memoryMeasured\":false,\"gameTouched\":false}\n",rejected,recovered,unchanged,evidence.pixels,evidence.failures,textureRejected,textureRecoveries,samplerRejected,samplerRecoveries,effectsRejected,effectsRecoveries,stagesRejected,stagesDraws,
+      "\"memoryMeasured\":false,\"gameTouched\":false}\n",rejected,recovered,unchanged,evidence.pixels,evidence.failures,offTargetDraws,static_cast<unsigned long long>(offTargetUnchanged),textureRejected,textureRecoveries,samplerRejected,samplerRecoveries,effectsRejected,effectsRecoveries,stagesRejected,stagesDraws,
       asyncBatches?"true":"false",batchRejected,batchRecovered,batchDraws,batchUnchanged,
       retain?"true":"false",contentRejected,contentReads,contentReadBytes,
       annotate?"true":"false",annotationRejected,annotationDraws,(unsigned long long)expected.annotatedDraws,(unsigned long long)expected.drawRecords,

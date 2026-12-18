@@ -1166,6 +1166,7 @@ def main():
                     and report['effectsRejected']==12 and report['effectsRecoveries']==12
                     and report['stagesRejected']==12 and report['stagesDraws']==13
                     and report['unchangedPixels']==24*64*64 and report['pixelFailures']==0
+                    and report['offTargetDraws']==2 and report['offTargetUnchangedPixels']==2*64*64
                     and report['memoryMeasured'] is False and report['gameTouched'] is False,'fixed rejection/recovery coverage')
                 fault_async='WARVK_D3D9_ASYNC_BATCH' in fault_env
                 batch_refusals=0 if fault_async else 12
@@ -1193,7 +1194,7 @@ def main():
                 require(pr['peerVerified'] and pr['x86VulkanAbsent'] and pr['childNaturalExit'] and pr['childProcessSettled']
                     and not pr['transportFailed'] and not pr['deviceLost'] and pr['childExit']==0,'fault child shutdown')
                 require(hs['ok'] and hs['bits']==64 and hs['normalTeardown'] and hs['liveResources']==0
-                    and hs['draws']==101+report['fixedBatchDraws']+report['annotationDraws']+report['payloadDraws']
+                    and hs['draws']==101+report['offTargetDraws']+report['fixedBatchDraws']+report['annotationDraws']+report['payloadDraws']
                     and hs['rejected']==76+report['fixedBatchRejected']+report['contentRejected']+report['annotationRejected']
                         +report['payloadRejected']
                     and hs['submitted']==hs['gpuCompleted']==hs['retired'],

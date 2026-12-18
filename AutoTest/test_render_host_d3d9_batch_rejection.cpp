@@ -24,7 +24,7 @@ int wmain(int argc,wchar_t** argv) {
           case 3:command.state.startIndex=65535;break;
           case 4:command.state.vertexFloatConstants[31]=std::numeric_limits<float>::quiet_NaN();break;
           case 5:command.state.pixelFloatConstants[127]=std::numeric_limits<float>::infinity();break;
-          case 6:command.state.viewport.Width=0;break;
+          case 6:command.state.viewport.MinZ=0.75f;command.state.viewport.MaxZ=0.25f;break; // any extent is taken (12-18)
           case 7:command.state.streamOffset=UINT32_MAX;break;
         }
         const auto packet=d9::EncodeDraw(command);std::memcpy(bad.data()+position*d9::DrawBytes,packet.data(),packet.size());
