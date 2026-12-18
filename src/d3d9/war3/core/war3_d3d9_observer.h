@@ -59,9 +59,10 @@ struct WarVKD3D9Observer {
   // After the front end reset the swap chain to a new window client extent.
   void (__stdcall* resized)(void* user, IDirect3DDevice9* device,
       uint32_t previousWidth, uint32_t previousHeight, uint32_t width, uint32_t height);
-  // Once, at the first Present after the connection became terminal (the host
-  // exited, hung or rejected the session). Every later call answers
-  // D3DERR_DEVICELOST. The callback may end the process.
+  // Once, after the connection became terminal (the host exited, hung, lost
+  // its GPU device or rejected the session), at the first Present, Present
+  // that answered D3DERR_DEVICELOST, TestCooperativeLevel or Reset. Every later
+  // call answers D3DERR_DEVICELOST. The callback may end the process.
   void (__stdcall* terminal)(void* user, IDirect3DDevice9* device,
       const WarVKD3D9TerminalFacts* facts);
   // The device is being destroyed: withdraw everything published about it.

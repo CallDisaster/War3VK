@@ -45,6 +45,13 @@
 
 namespace warvk::host::dxvkcore {
 namespace {
+  // A failed GPU wait names its Vulkan result: the player's report reads it
+  // from the host log (VK_ERROR_DEVICE_LOST: the driver lost the device).
+  std::string GpuWaitFailure(const char* what, VkResult result) {
+    return std::string(what) + ": " + std::to_string(static_cast<int>(result))
+      + (result == VK_ERROR_DEVICE_LOST ? " (VK_ERROR_DEVICE_LOST)" : "");
+  }
+
   using namespace dxvk;
   using Clock = std::chrono::steady_clock;
   constexpr auto CpuWait = std::chrono::seconds(5);
@@ -813,7 +820,7 @@ struct D3D9Backend::Owner {
     ChargeWait(stats, WaitKind::SettleGpu, settleBegin);
     if (result != VK_SUCCESS) {
       device->notifyDeviceErrorFromDriverResult(result);
-      throw std::runtime_error("DXVK D3D9 GPU wait failed: " + std::to_string(static_cast<int>(result)));
+      throw std::runtime_error(GpuWaitFailure("DXVK D3D9 GPU wait failed", result));
     }
     stats.gpuCompleted = lastSerial;
     // Semaphore completion alone is not DXVK finish-thread resource retirement.
@@ -875,7 +882,7 @@ struct D3D9Backend::Owner {
       }
       if (result != VK_SUCCESS) {
         device->notifyDeviceErrorFromDriverResult(result);
-        throw std::runtime_error("DXVK D3D9 flight GPU wait failed");
+        throw std::runtime_error(GpuWaitFailure("DXVK D3D9 flight GPU wait failed", result));
       }
       {
         WaitTimer timer(measure ? &stats.reuseWait.retirementNs : nullptr);

@@ -9741,8 +9741,10 @@ bool War3ShadowReceiverPass::renderWaterDepth(
     VkBuffer vb = draw.positionInfo.buffer;
     VkDeviceSize vbOffset = draw.positionInfo.offset;
     VkDeviceSize vbSize = draw.positionInfo.size;
-    VkDeviceSize vbStride = draw.positionStride;
-    ctx->cmdBindVertexBuffers(0, 1, &vb, &vbOffset, &vbSize, &vbStride);
+    // The stride is the pipeline's own (getWaterDepthPipeline keys it by
+    // this draw). Naming it again is a dynamic-state command, allowed only
+    // with a dynamic-stride pipeline (VUID-vkCmdDrawIndexed-None-08608).
+    ctx->cmdBindVertexBuffers(0, 1, &vb, &vbOffset, &vbSize, nullptr);
     ctx->cmdBindIndexBuffer2(draw.indexInfo.buffer, draw.indexInfo.offset,
                              draw.indexInfo.size, draw.indexType);
     ctx->cmdDrawIndexed(draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);

@@ -283,7 +283,8 @@ public:
     *out=static_cast<IDirect3DDevice9*>(this);AddRef();return S_OK;
   }
   HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override {
-    if(!conn->healthy())return D3DERR_DEVICELOST;return notReset?D3DERR_DEVICENOTRESET:D3D_OK;
+    if(!conn->healthy()){deliverTerminal();return D3DERR_DEVICELOST;}
+    return notReset?D3DERR_DEVICENOTRESET:D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS*) override;
   HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D9** out) override;
@@ -415,6 +416,7 @@ public:
     {const ApiScope api(*conn,SyncApi::FrameDump);dumpFrame();}
     HRESULT hr;
     {const ApiScope api(*conn,SyncApi::Present);hr=presentFrame(src,dst,win,dirty);}
+    if(hr==D3DERR_DEVICELOST)deliverTerminal();
     followWindow();
     if(hr!=D3D_OK&&!presentFailureTraced){presentFailureTraced=true;d9::GameTrace("Present #%llu hr=0x%08lx",presents,static_cast<unsigned long>(hr));}
     conn->profilePresented();
@@ -448,7 +450,15 @@ public:
     const WarVKD3D9DrawFacts facts{sizeof(WarVKD3D9DrawFacts),indexed?1u:0u,uint32_t(type),base,min,num,start,prim};
     observer.draw(observer.user,this,&facts);
   }
-  void observePresent() {
+  // The terminal facts go to the observer once, on the owner thread, at the
+  // first of these calls after the session became terminal: the start of a
+  // Present, a Present that answered D3DERR_DEVICELOST, TestCooperativeLevel
+  // and Reset. A game whose Present answered D3DERR_DEVICELOST stops
+  // presenting and only polls TestCooperativeLevel, as for a lost full-screen
+  // device; on 12-18 the host lost its GPU device inside a Present and the game
+  // waited for ever, with no report (the facts were delivered only at the start
+  // of the next Present).
+  void deliverTerminal() {
     if(observing||!conn->isOwner())return;
     const Observing scope{observing};
     Connection::TerminalReport report;
@@ -460,6 +470,11 @@ public:
         marks.published,marks.applied,marks.hostLog};
       observer.terminal(observer.user,this,&facts);
     }
+  }
+  void observePresent() {
+    if(observing||!conn->isOwner())return;
+    deliverTerminal();
+    const Observing scope{observing};
     if(observer.present)observer.present(observer.user,this);
   }
   HRESULT presentFrame(const RECT* src,const RECT* dst,HWND win,const RGNDATA* dirty) {
@@ -1539,7 +1554,7 @@ void Device::resetState(){
 }
 HRESULT Device::Reset(D3DPRESENT_PARAMETERS* p){
   if(!conn->isOwner())return D3DERR_INVALIDCALL;
-  if(!conn->healthy())return D3DERR_DEVICELOST;
+  if(!conn->healthy()){deliverTerminal();return D3DERR_DEVICELOST;}
   // The data layer's own DEFAULT-pool buffers go first, as the in-process
   // Reset has its panel release them; they count as losable below.
   if(observer.reset&&!observing){const Observing scope{observing};observer.reset(observer.user,this);}

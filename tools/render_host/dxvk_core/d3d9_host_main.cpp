@@ -1597,6 +1597,21 @@ int wmain(int argc,wchar_t**argv){
     Require(!GetModuleHandleW(L"Game.dll"),"game forbidden");
     session=std::make_unique<Session>(DWORD(pid),nonce,parent.get(),surfaceMode);
     if(fixture==Fixture::OneSlot)session->textureSlots=1;
+    // Sandbox test only: from the Nth Present on, Present answers
+    // D3DERR_DEVICELOST, as a GPU device lost inside a Present does (12-18: the
+    // game then only polled TestCooperativeLevel). Admitted only for the
+    // sandbox game profile on an isolated desktop; a player's game never is.
+    const uint32_t testDeviceLostAtPresent=[]()->uint32_t{
+      const char* v=std::getenv("WARVK_D3D9_HOST_TEST_DEVICE_LOST_AT_PRESENT");
+      if(!v||!*v)return 0;
+      try{if(d9::ReadGameProfile()!=d9::GameProfile::Sandbox)return 0;d9::RequireIsolatedDesktop();}catch(...){return 0;}
+      const unsigned long n=std::strtoul(v,nullptr,10);
+      return n>0&&n<1000000?uint32_t(n):0;
+    }();
+    uint32_t testPresents=0;
+    if(testDeviceLostAtPresent) {
+      std::fprintf(stderr,"D3D9 host test: device lost from present %u\n",testDeviceLostAtPresent);std::fflush(stderr);
+    }
     // The table never grows after this: a create is committed after its GPU
     // object exists, where running out of memory could no longer be refused.
     Require(session->registry.reserveAll(),"D3D9 resource table memory");
@@ -1738,6 +1753,8 @@ int wmain(int argc,wchar_t**argv){
             hr=session->apply(h,request.data()+d9::HeaderBytes,response,bytes);
             if(fixture==Fixture::AfterApply&&hr==D3D_OK)throw std::runtime_error("fixture stopped after resource apply");
           }
+        } else if(testDeviceLostAtPresent&&h.op==d9::Op::Present&&++testPresents>=testDeviceLostAtPresent) {
+          hr=D3DERR_DEVICELOST;
         } else hr=session->apply(h,request.data()+d9::HeaderBytes,response,bytes);
       }
       hostProfile.applied(h.op,profileApply,d9::profile::Ticks());

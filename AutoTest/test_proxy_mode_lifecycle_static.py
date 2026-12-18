@@ -52,6 +52,25 @@ class TerminalFacts(unittest.TestCase):
         self.assertIn('marks.published,marks.applied,marks.hostLog', call)
         self.assertIn('observer.terminal(observer.user,this,&facts);', call)
 
+    def test_the_terminal_reaches_a_game_that_stopped_presenting(self):
+        # 12-18: the host lost its GPU device inside a Present; that Present answered
+        # D3DERR_DEVICELOST, the game only polled TestCooperativeLevel and waited for ever.
+        deliver = between(FRONT, '  void deliverTerminal() {', '\n  }\n')
+        self.assertIn('if(observer.terminal&&!terminalDelivered&&conn->terminalReport(report)) {', deliver)
+        self.assertIn('deliverTerminal();', between(FRONT, '  void observePresent() {', '\n  }\n'))
+        self.assertIn('if(!conn->healthy()){deliverTerminal();return D3DERR_DEVICELOST;}',
+                      between(FRONT, 'HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override {', '\n  }\n'))
+        self.assertIn('if(!conn->healthy()){deliverTerminal();return D3DERR_DEVICELOST;}',
+                      between(FRONT, 'HRESULT Device::Reset(D3DPRESENT_PARAMETERS* p){', 'SwapChainMode mode;'))
+        self.assertIn('if(hr==D3DERR_DEVICELOST)deliverTerminal();', FRONT)
+
+    def test_the_device_lost_test_switch_is_sandbox_only(self):
+        # The sandbox reproduces 12-18 with it; a player's game must never see it.
+        switch = between(HOST, 'const uint32_t testDeviceLostAtPresent=', '}();')
+        self.assertIn('d9::ReadGameProfile()!=d9::GameProfile::Sandbox', switch)
+        self.assertIn('d9::RequireIsolatedDesktop()', switch)
+        self.assertIn('catch(...){return 0;}', switch)
+
     def test_the_exit_code_is_known_before_the_cause_is_published(self):
         watch = between(CONNECTION, 'void watchRing(HANDLE host) {', 'HRESULT contentSend')
         self.assertLess(watch.index('GetExitCodeProcess(host,&exit)'), watch.index('Terminal::HostExited'))
@@ -79,6 +98,23 @@ class HostLost(unittest.TestCase):
     def test_the_report_names_what_the_design_asks_for(self):
         for field in ('"kind="', '"hostExit="', '"published="', '" applied="', '"hostLog="', '"exitCode="'):
             self.assertIn(field, HOST_LOST)
+
+    def test_the_report_carries_the_hosts_own_account(self):
+        # 12-19: a player's report said only "host exited"; the cause (VK_ERROR_DEVICE_LOST
+        # on an Intel GPU) was in host.log.2, and the version and GPU were in other files.
+        for field in ('"version=WarVK " DXVK_VERSION', '"gpu="', '" driver="', '"deviceLost="', '"hostFailure="'):
+            self.assertIn(field, HOST_LOST)
+        account = between(HOST_LOST, 'HostAccount ReadHostAccount(', '\n}\n')
+        for prefix in ('"D3D9 host failure: "', '"D3D9 host graphics failure: "', 'warvk-d3d9-host-fault/v1'):
+            self.assertIn(prefix, account)
+        self.assertIn('"VK_ERROR_DEVICE_LOST"', account)
+        # The host names the result the report looks for.
+        backend = read('tools/render_host/dxvk_core/d3d9_backend.cpp')
+        self.assertIn('" (VK_ERROR_DEVICE_LOST)"', backend)
+        self.assertEqual(backend.count('GpuWaitFailure("DXVK D3D9'), 2)
+        # A copy goes beside the host's logs, the folder the dialog asks for.
+        body = between(HOST_LOST, 'void ReportRenderHostLostAndExit(', '\n}\n')
+        self.assertIn('notice::WriteReportFile(account.folder + L"\\\\render-host-lost.txt", file);', body)
 
     def test_the_probe_knows_the_same_exit_code_and_title(self):
         code = re.search(r'kRenderHostLostExitCode = (0x[0-9A-Fa-f]+)u;', HOST_LOST_H).group(1)
