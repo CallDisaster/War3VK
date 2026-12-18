@@ -343,8 +343,21 @@ public:
   }
   HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9* v) override {
     followWindow();
-    if(!allowed()||!v||v->X>width||v->Y>height||!v->Width||!v->Height||v->Width>width-v->X||v->Height>height-v->Y
-      ||!std::isfinite(v->MinZ)||!std::isfinite(v->MaxZ)||v->MinZ<0||v->MaxZ>1||v->MinZ>v->MaxZ)return D3DERR_INVALIDCALL;
+    if(!allowed()||!v||!std::isfinite(v->MinZ)||!std::isfinite(v->MaxZ)||v->MinZ<0||v->MaxZ>1||v->MinZ>v->MaxZ)
+      return D3DERR_INVALIDCALL;
+    // Any extent is taken, as by the in-process device (DXVK), also one that
+    // is empty or reaches past the back buffer: the host draws only what falls
+    // inside the target (Clear intersects it here). A KK map moves the unit
+    // portrait off screen; refused, the viewport before it stayed, and the
+    // portrait's opaque black quad covered the whole screen (12-18).
+    if(!v->Width||!v->Height||v->X>width||v->Y>height||v->Width>width-v->X||v->Height>height-v->Y) {
+      static std::atomic<unsigned> logged{0};
+      if(logged.fetch_add(1,std::memory_order_relaxed)<8) {
+        std::fprintf(stderr,"D3D9 game: viewport outside the target %lu,%lu %lux%lu (target %ux%u)\n",
+          (unsigned long)v->X,(unsigned long)v->Y,(unsigned long)v->Width,(unsigned long)v->Height,width,height);
+        std::fflush(stderr);
+      }
+    }
     if(recording){recording->viewport=*v;recording->viewportMask=true;}
     else draw.viewport=*v;return D3D_OK;
   }
@@ -2027,8 +2040,8 @@ HRESULT Device::Clear(DWORD count,const D3DRECT* rects,DWORD flags,D3DCOLOR colo
   const auto append=[&](d9::ClearRegion r) {
     // The host checks every region against the target, and a region it
     // refuses ends the session when the clear is published without waiting.
-    // The viewport is kept inside the target (SetViewport, Device::apply),
-    // so this changes nothing today: it is the last place to hold the rule.
+    // SetViewport takes any extent (as the in-process device), so the
+    // viewport may reach past the target or miss it: only what is inside goes.
     r=d9::IntersectClear(D3DVIEWPORT9{r.x,r.y,r.width,r.height,0,1},D3DRECT{0,0,LONG(width),LONG(height)});
     if(effects.get(D3DRS_SCISSORTESTENABLE)) {
       const auto& clip=effects.scissor;

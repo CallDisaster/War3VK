@@ -2308,10 +2308,10 @@ D3D9Backend::PreparedDraw D3D9Backend::prepareDraw(const DrawState& state,const 
     *outputSpan = {};
   }
   const auto& vp = state.viewport;
-  requireProfile(vp.Width != 0 && vp.Height != 0 && vp.X <= owner.width && vp.Y <= owner.height
-    && vp.Width <= owner.width - vp.X && vp.Height <= owner.height - vp.Y
-    && std::isfinite(vp.MinZ) && std::isfinite(vp.MaxZ) && vp.MinZ >= 0 && vp.MaxZ <= 1 && vp.MaxZ >= vp.MinZ,
-    "DXVK D3D9 viewport outside offscreen target");
+  // Any extent, as the in-process device takes it (the front no longer
+  // refuses one past the back buffer, 12-18): BindDraw clips it to the target.
+  requireProfile(std::isfinite(vp.MinZ) && std::isfinite(vp.MaxZ) && vp.MinZ >= 0 && vp.MaxZ <= 1 && vp.MaxZ >= vp.MinZ,
+    "DXVK D3D9 viewport depth range outside profile");
   const auto& rs = state.render;
   requireProfile((rs.zEnable == D3DZB_FALSE || rs.zEnable == D3DZB_TRUE) && rs.zWriteEnable <= 1
     && rs.zFunc >= D3DCMP_NEVER && rs.zFunc <= D3DCMP_ALWAYS && rs.alphaBlendEnable <= 1 && rs.colorWriteMask <= 15,
@@ -2643,16 +2643,30 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
   if(update.blend)owner.context->setBlendMode(0, prepared.blend);
   DxvkViewport viewport{};
   const float zBias = vp.MinZ >= 0.5f ? 0 : 0.001f;
-  viewport.viewport = {float(vp.X) + 0.5f, float(vp.Y + vp.Height) + 0.5f, float(vp.Width), -float(vp.Height),
-    vp.MinZ, std::min(1.0f, std::max(vp.MaxZ, vp.MinZ + zBias))};
-  viewport.scissor = {{int32_t(vp.X), int32_t(vp.Y)}, {vp.Width, vp.Height}};
-  if(effects.get(D3DRS_SCISSORTESTENABLE)) {
-    const auto& r=effects.scissor;
-    const auto x=std::clamp<int64_t>(r[0],vp.X,uint64_t(vp.X)+vp.Width);
-    const auto y=std::clamp<int64_t>(r[1],vp.Y,uint64_t(vp.Y)+vp.Height);
-    const auto right=std::clamp<int64_t>(r[2],x,uint64_t(vp.X)+vp.Width);
-    const auto bottom=std::clamp<int64_t>(r[3],y,uint64_t(vp.Y)+vp.Height);
-    viewport.scissor={{int32_t(x),int32_t(y)},{uint32_t(right-x),uint32_t(bottom-y)}};
+  // A viewport may reach past the target or miss it (a map moves the unit
+  // portrait off screen, KK 12-18; the in-process device takes any extent).
+  // The part past the target is cut by the scissor. One that misses the
+  // target, or whose far edge Vulkan's guaranteed viewport bounds (8191)
+  // cannot hold, draws nothing: a valid 1x1 viewport and an empty scissor.
+  const uint64_t vpRight = uint64_t(vp.X) + vp.Width, vpBottom = uint64_t(vp.Y) + vp.Height;
+  const bool reachesTarget = vp.Width && vp.Height && vp.X < owner.width && vp.Y < owner.height
+    && vpRight <= 8191 && vpBottom <= 8191;
+  if (!reachesTarget) {
+    viewport.viewport = {0.5f, 1.5f, 1.0f, -1.0f, 0.0f, 1.0f};
+    viewport.scissor = {{0, 0}, {0, 0}};
+  } else {
+    viewport.viewport = {float(vp.X) + 0.5f, float(vp.Y + vp.Height) + 0.5f, float(vp.Width), -float(vp.Height),
+      vp.MinZ, std::min(1.0f, std::max(vp.MaxZ, vp.MinZ + zBias))};
+    uint64_t x = vp.X, y = vp.Y, right = vpRight, bottom = vpBottom;
+    if(effects.get(D3DRS_SCISSORTESTENABLE)) {
+      const auto& r=effects.scissor;
+      x=std::clamp<int64_t>(r[0],vp.X,vpRight);
+      y=std::clamp<int64_t>(r[1],vp.Y,vpBottom);
+      right=std::clamp<int64_t>(r[2],x,vpRight);
+      bottom=std::clamp<int64_t>(r[3],y,vpBottom);
+    }
+    right=std::min<uint64_t>(right,owner.width);bottom=std::min<uint64_t>(bottom,owner.height);
+    viewport.scissor={{int32_t(x),int32_t(y)},{uint32_t(right>x?right-x:0),uint32_t(bottom>y?bottom-y:0)}};
   }
   owner.context->setViewports(1, &viewport);
   if(m_stats.admissionProfile)

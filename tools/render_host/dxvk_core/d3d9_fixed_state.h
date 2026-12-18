@@ -64,7 +64,8 @@ inline void FillFixedVertex(void* mapped,const d9::FixedFunctionState& state,
   std::array<Matrix4,8> textures;
   for(unsigned i=0;i<8;++i)textures[i]=Matrix4(state.transforms[i+3].m);
   D3D9ViewportInfo viewport;
-  viewport.inverseExtent=Vector4(2.0f/float(vp.Width),-2.0f/float(vp.Height),zTest?1.0f:0.0f,1.0f);
+  // An empty viewport draws nothing (the scissor is empty); keep its constants finite.
+  viewport.inverseExtent=Vector4(2.0f/float(std::max<DWORD>(vp.Width,1)),-2.0f/float(std::max<DWORD>(vp.Height,1)),zTest?1.0f:0.0f,1.0f);
   viewport.inverseOffset=Vector4(-float(vp.X),-float(vp.Y),0,0)*viewport.inverseExtent+Vector4(-1,1,0,0);
   if(cache) {
     if(!cache->viewValid||std::memcmp(&cache->view,&view,sizeof(Matrix4))) {

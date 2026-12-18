@@ -342,10 +342,19 @@ void CreateDevice(Fixture& f) {
   RECT scissor{}; Check(f.device->GetScissorRect(&scissor), "default scissor");
   Require(!scissor.left && !scissor.top && scissor.right == LONG(f.w) && scissor.bottom == LONG(f.h), "default scissor covers the target");
   f.stateChecks += 2;
-  // A viewport reaching past the target is refused by the remote profile; the
-  // original stores it. Only the last valid pixel row/column is required here.
+  // A viewport reaching past the target, or missing it, is stored by the
+  // original and, since 12-18, by the remote profile (a KK map moves the unit
+  // portrait off screen; refused, the viewport before it stayed and the
+  // portrait's black quad covered the screen). The host draws only what is
+  // inside the target.
   const D3DVIEWPORT9 edge{f.w - 1, f.h - 1, 1, 1, 0, 1};
-  Check(f.device->SetViewport(&edge), "edge viewport"); Check(f.device->SetViewport(&viewport), "restore viewport");
+  const D3DVIEWPORT9 past{f.w - 1, f.h - 1, 64, 64, 0, 1}, off{f.w + 10, 0, 8, 8, 0, 1};
+  Check(f.device->SetViewport(&edge), "edge viewport");
+  Check(f.device->SetViewport(&past), "viewport past the target");
+  Check(f.device->SetViewport(&off), "viewport off the target");
+  D3DVIEWPORT9 stored{}; Check(f.device->GetViewport(&stored), "stored off-target viewport");
+  Require(stored.X == off.X && stored.Width == off.Width, "off-target viewport stored");
+  Check(f.device->SetViewport(&viewport), "restore viewport");
   ++f.stateChecks;
 }
 
