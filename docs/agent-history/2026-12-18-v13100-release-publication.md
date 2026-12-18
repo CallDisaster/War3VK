@@ -53,3 +53,20 @@ latest=v1.31.00。[下载页](https://github.com/CallDisaster/War3VK/releases/ta
 - StormBreaker 用户工作树的未提交修改保留，没有进入构建或提交。
 - 已通知编辑器会话（Audastra 0.6.0）可以带 WarVK 发布，并请它核对 0.6.0 说明里的闪烁数字、随包的 WarVK 文件取自
   正式附件。
+
+## 同步发布的 Audastra 0.6.0
+
+2026-12-18T03:43:13Z 由编辑器会话发布（作者在那边确认）：Release ID 487358341，latest=v0.6.0，标签 v0.6.0
+与 main 都指向 8e36f562fdf6b01279c82c011bd9e53720f1232e；说明里的 WarVK 一节链接本版下载页，0.6.0 不随包带游戏端
+WarVK 文件。发布前本会话独立核对了最终候选：579 项重算 0 不符；与 12-17 核过的 fa758909 候选相比只变 8 项
+（两份说明，6 个程序只差提交号、PE/调试目录时间戳、Qt 资源时间戳和一处构建时间文字）；更新清单 580 项与候选
+一致，Ed25519 签名用程序内置公钥 `a8748e4d…1e5b` 验证通过；签名的更新说明取自 8e36f562。fa758909→8e36f562
+只改 `docs/releases/0.6.0.md`，所以 V9 编辑器对照沿用。公开后五个远端附件的 digest 与核过的本地文件一致：
+
+| 附件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| Audastra-0.6.0-windows-x64.zip | 107,886,845 | `1781fc4cb2064cd36f664133293979e62221f7600ed3fb6cb4f0733b5e741e12` |
+| Audastra-0.6.0-windows-x64-update.zip | 107,844,867 | `d18435cfe87ee0f959071f630d8a33c4cc431cdfe6de4d716fd57eb3c5b730d1` |
+| update-manifest.json | 121,807 | `dda5586a65e5932432fb63a372442475c8b64fdaf3bc6ec8ace782b171f38dfb` |
+| update-manifest.json.sig | 64 | `d78c60b7e17da3969f6f8c6442a606ece9098d6df22ea33d1b925d739a4190c1` |
+| SHA256SUMS.txt | 379 | `421673ff3d7931fd43fbeb6bafaf08469d0ba5ba3504c9914415028dbf15a502` |
