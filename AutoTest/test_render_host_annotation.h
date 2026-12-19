@@ -256,7 +256,7 @@ template<class Check> void Run(Check check) {
       d9::P32(broken.data()+32,0);check(d9::ValidFrameScene(10,broken.data(),56));
       d9::P32(broken.data()+28,1);check(!d9::ValidFrameScene(10,broken.data(),56));
       d9::P32(broken.data()+32,0x100);check(!d9::ValidFrameScene(10,broken.data(),56));}}
-  // Lighting: 123 words from one table. The defaults, at offsets counted by hand.
+  // Lighting: 124 words from one table. The defaults, at offsets counted by hand.
   {const fx::Lighting defaults;const auto bytes=fx::EncodeLighting(defaults);
     check(fx::LightingSchema==9&&fx::LightingBytes==496&&bytes.size()==496);
     check(d9::U32(bytes.data())==1);                                                     // sun.enabled
@@ -264,31 +264,32 @@ template<class Check> void Run(Check check) {
       &&d9::U32(bytes.data()+12)==0xbe4ccccdu&&d9::U32(bytes.data()+16)==0);              // sun.direction -0.3, -1, -0.2, 0
     check(d9::U32(bytes.data()+48)==4096);                                                // shadows.csm.shadowResolution
     check(d9::U32(bytes.data()+92)==0x3f400000u);                                         // shadows.strength 0.75
-    check(d9::U32(bytes.data()+188)==0&&d9::U32(bytes.data()+192)==0);                    // shadows.shadowTaaSettingsRevision
-    check(d9::U32(bytes.data()+360)==1&&d9::U32(bytes.data()+364)==1&&d9::U32(bytes.data()+368)==0); // celestial, grading, clock
-    check(d9::U32(bytes.data()+380)==1&&d9::U32(bytes.data()+384)==0);                    // dayNight.clockRevision 1
-    check(d9::U32(bytes.data()+468)==0&&d9::U32(bytes.data()+476)==0&&d9::U32(bytes.data()+488)==0); // ambient
+    check(d9::U32(bytes.data()+140)==0&&d9::U32(bytes.data()+144)==0x3f800000u);         // shadows.pcssEnabled 0, pcssLightAngle 1
+    check(d9::U32(bytes.data()+192)==0&&d9::U32(bytes.data()+196)==0);                    // shadows.shadowTaaSettingsRevision
+    check(d9::U32(bytes.data()+364)==1&&d9::U32(bytes.data()+368)==1&&d9::U32(bytes.data()+372)==0); // celestial, grading, clock
+    check(d9::U32(bytes.data()+384)==1&&d9::U32(bytes.data()+388)==0);                    // dayNight.clockRevision 1
+    check(d9::U32(bytes.data()+472)==0&&d9::U32(bytes.data()+480)==0&&d9::U32(bytes.data()+492)==0); // ambient
     fx::Lighting l=defaults;l.sunDirection={0.5f,0.25f,-1,0};l.shadowStrength=0.5f;l.csmShadowResolution=1024;l.clockMode=1;
     l.shadowTaaSettingsRevision=0x0102030405060708ull;l.clockRevision=0x1112131415161718ull;l.ambientColor={1,2,4,8};
     const auto changed=fx::EncodeLighting(l);
     check(d9::U32(changed.data()+4)==0x3f000000u&&d9::U32(changed.data()+8)==0x3e800000u&&d9::U32(changed.data()+12)==0xbf800000u);
-    check(d9::U32(changed.data()+48)==1024&&d9::U32(changed.data()+92)==0x3f000000u&&d9::U32(changed.data()+368)==1);
-    check(d9::U32(changed.data()+188)==0x05060708u&&d9::U32(changed.data()+192)==0x01020304u);
-    check(d9::U32(changed.data()+380)==0x15161718u&&d9::U32(changed.data()+384)==0x11121314u);
-    check(d9::U32(changed.data()+476)==0x3f800000u&&d9::U32(changed.data()+488)==0x41000000u);
-    fx::Lighting back;check(fx::DecodeLighting(changed.data(),492,back)&&fx::EncodeLighting(back)==changed
+    check(d9::U32(changed.data()+48)==1024&&d9::U32(changed.data()+92)==0x3f000000u&&d9::U32(changed.data()+372)==1);
+    check(d9::U32(changed.data()+192)==0x05060708u&&d9::U32(changed.data()+196)==0x01020304u);
+    check(d9::U32(changed.data()+384)==0x15161718u&&d9::U32(changed.data()+388)==0x11121314u);
+    check(d9::U32(changed.data()+480)==0x3f800000u&&d9::U32(changed.data()+492)==0x41000000u);
+    fx::Lighting back;check(fx::DecodeLighting(changed.data(),496,back)&&fx::EncodeLighting(back)==changed
       &&back.shadowStrength==0.5f&&back.csmShadowResolution==1024&&back.clockMode==1&&back.ambientColor[3]==8
       &&back.shadowTaaSettingsRevision==0x0102030405060708ull);
-    check(!fx::DecodeLighting(changed.data(),488,back)&&!fx::DecodeLighting(changed.data(),496,back)&&!fx::DecodeLighting(nullptr,492,back));
-    check(d9::ValidFrameScene(9,changed.data(),492)&&!d9::ValidFrameScene(10,changed.data(),492)&&!d9::ValidFrameScene(9,changed.data(),24));
+    check(!fx::DecodeLighting(changed.data(),492,back)&&!fx::DecodeLighting(changed.data(),500,back)&&!fx::DecodeLighting(nullptr,496,back));
+    check(d9::ValidFrameScene(9,changed.data(),496)&&!d9::ValidFrameScene(10,changed.data(),496)&&!d9::ValidFrameScene(9,changed.data(),24));
     // A switch is 0 or 1, an enum is within its range, a float is finite.
-    {auto broken=changed;d9::P32(broken.data(),2);check(!d9::ValidFrameScene(9,broken.data(),492));}
-    {auto broken=changed;d9::P32(broken.data()+368,3);check(!d9::ValidFrameScene(9,broken.data(),492));
-      d9::P32(broken.data()+368,2);check(d9::ValidFrameScene(9,broken.data(),492));}
-    for(const uint32_t at:{4u,92u,488u})for(const uint32_t bad:{0x7fc00000u,0x7f800000u,0xff800000u}){
-      auto broken=changed;d9::P32(broken.data()+at,bad);check(!d9::ValidFrameScene(9,broken.data(),492));}
+    {auto broken=changed;d9::P32(broken.data(),2);check(!d9::ValidFrameScene(9,broken.data(),496));}
+    {auto broken=changed;d9::P32(broken.data()+372,3);check(!d9::ValidFrameScene(9,broken.data(),496));
+      d9::P32(broken.data()+372,2);check(d9::ValidFrameScene(9,broken.data(),496));}
+    for(const uint32_t at:{4u,92u,492u})for(const uint32_t bad:{0x7fc00000u,0x7f800000u,0xff800000u}){
+      auto broken=changed;d9::P32(broken.data()+at,bad);check(!d9::ValidFrameScene(9,broken.data(),496));}
     // A count is any word.
-    {auto any=changed;d9::P32(any.data()+48,0xffffffffu);check(d9::ValidFrameScene(9,any.data(),492));}}
+    {auto any=changed;d9::P32(any.data()+48,0xffffffffu);check(d9::ValidFrameScene(9,any.data(),496));}}
   // ShadowCaster: a draw record of 34 words.
   const std::array<uint8_t,136> casterBytes={
     0,0,0x80,0x3f, 0,0,0,0, 0,0,0,0, 0,0,0,0,  0,0,0,0, 0,0,0x80,0x3f, 0,0,0,0, 0,0,0,0,                 // world rows 0, 1
@@ -453,8 +454,8 @@ template<class Check> void Run(Check check) {
   {fx::ShadowPacket packet;check(!packet.work()&&!packet.hasFrame);
     check(packet.accept(10,shadowFrameBytes.data(),56)&&packet.hasFrame&&!packet.work()&&packet.frame.casters==7);
     const auto lighting=fx::EncodeLighting(fx::Lighting());
-    check(packet.accept(9,lighting.data(),492)&&packet.work()&&packet.lighting.csmShadowResolution==4096);
-    check(!packet.accept(9,lighting.data(),488)&&!packet.accept(11,casterBytes.data(),136)&&!packet.accept(5,ssaoBytes.data(),24)
+    check(packet.accept(9,lighting.data(),496)&&packet.work()&&packet.lighting.csmShadowResolution==4096);
+    check(!packet.accept(9,lighting.data(),492)&&!packet.accept(11,casterBytes.data(),136)&&!packet.accept(5,ssaoBytes.data(),24)
       &&packet.work());
     packet.clear();check(!packet.work()&&!packet.hasFrame&&!packet.hasLighting);}
 }
