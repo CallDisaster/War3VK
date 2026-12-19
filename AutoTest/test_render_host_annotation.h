@@ -258,7 +258,7 @@ template<class Check> void Run(Check check) {
       d9::P32(broken.data()+32,0x100);check(!d9::ValidFrameScene(10,broken.data(),56));}}
   // Lighting: 123 words from one table. The defaults, at offsets counted by hand.
   {const fx::Lighting defaults;const auto bytes=fx::EncodeLighting(defaults);
-    check(fx::LightingSchema==9&&fx::LightingBytes==492&&bytes.size()==492);
+    check(fx::LightingSchema==9&&fx::LightingBytes==496&&bytes.size()==496);
     check(d9::U32(bytes.data())==1);                                                     // sun.enabled
     check(d9::U32(bytes.data()+4)==0xbe99999au&&d9::U32(bytes.data()+8)==0xbf800000u
       &&d9::U32(bytes.data()+12)==0xbe4ccccdu&&d9::U32(bytes.data()+16)==0);              // sun.direction -0.3, -1, -0.2, 0

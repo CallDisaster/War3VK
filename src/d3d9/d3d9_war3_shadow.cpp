@@ -12503,39 +12503,50 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
         std::clamp(settings->shadows.pcfCascadeRadiusScale, 0.0f, 1.0f);
     ubo.params6 = Vector4(pcfKernel, pcfRotateMode, pcssSearchKernel,
                           pcfCascadeRadiusScale);
-    // World-scale penumbra (the default PCSS model since 2026-11-28, with
-    // Shadows.Pcss on): WARVK_PCSS_LIGHT_ANGLE = the light's angular radius in
-    // degrees (default 1.0; 0 restores the texel/depth-scale model),
-    // WARVK_PCSS_WORLD = "search,min,max" in world units (1 unit = 2.5 cm).
-    // The shader reads a negative params4.z as the tangent of that angle and
-    // the search/min/max fields as world units; the penumbra is then the same
-    // in every cascade, so the per-cascade radius taper is off. Environment
-    // only: the frozen x86 front carries the settings record and would never
-    // send a new player setting.
+    // World-scale penumbra (Shadows.Pcss on). The light's angular radius is
+    // the player's Shadows.PcssSoftness ("软阴影程度", pcssLightAngle, degrees,
+    // 0.25 to 3, default 1); WARVK_PCSS_LIGHT_ANGLE overrides it, and 0 there
+    // restores the texel/depth-scale model. WARVK_PCSS_WORLD = "search,min,max"
+    // in world units (1 unit = 2.5 cm) at a 1 degree light, default 12, 0.75,
+    // 16: the search and largest radius grow with the angle, so the whole
+    // penumbra does; the smallest stays and keeps contact edges sharp. The
+    // shader reads a negative params4.z as the tangent of the angle and the
+    // search/min/max fields as world units; the penumbra is then the same in
+    // every cascade, so the per-cascade radius taper is off.
     static const std::array<float, 4> s_worldPcss = [] {
-      std::array<float, 4> v = {1.0f, 12.0f, 0.75f, 16.0f};
+      std::array<float, 4> v = {-1.0f, 12.0f, 0.75f, 16.0f}; // v[0] < 0: the setting
       const std::string angle = env::getEnvVar("WARVK_PCSS_LIGHT_ANGLE");
-      if (!angle.empty())
+      if (!angle.empty()) {
         v[0] = float(std::atof(angle.c_str()));
+        if (!std::isfinite(v[0]) || v[0] < 0.0f) v[0] = 0.0f;
+        v[0] = std::min(v[0], 4.0f);
+      }
       const std::string world = env::getEnvVar("WARVK_PCSS_WORLD");
       if (!world.empty())
         std::sscanf(world.c_str(), "%f,%f,%f", &v[1], &v[2], &v[3]);
-      if (!std::isfinite(v[0]) || v[0] < 0.0f) v[0] = 0.0f;
-      v[0] = std::min(v[0], 4.0f);
       v[1] = std::isfinite(v[1]) ? std::clamp(v[1], 0.5f, 128.0f) : 12.0f;
       v[2] = std::isfinite(v[2]) ? std::clamp(v[2], 0.0f, 16.0f) : 0.75f;
       v[3] = std::isfinite(v[3]) ? std::clamp(v[3], std::max(v[2], 0.5f), 128.0f) : 16.0f;
-      if (v[0] > 0.0f)
-        Logger::info(str::format("WarVK PCSS world scale: angle=", v[0],
-            " deg search=", v[1], " min=", v[2], " max=", v[3], " (world units)"));
+      Logger::info(str::format("WarVK PCSS world scale: angle=",
+          v[0] < 0.0f ? std::string("Shadows.PcssSoftness") : std::to_string(v[0]),
+          " search=", v[1], " min=", v[2], " max=", v[3], " (world units at 1 deg)"));
       return v;
     }();
-    if (pcssEnable > 0.5f && s_worldPcss[0] > 0.0f) {
-      ubo.params3.w = s_worldPcss[1];
-      ubo.params4.x = s_worldPcss[2];
-      ubo.params4.y = s_worldPcss[3];
-      ubo.params4.z = -std::tan(s_worldPcss[0] * 0.0174532925f);
+    const float pcssLightAngle = s_worldPcss[0] >= 0.0f ? s_worldPcss[0]
+        : PcssLightAngleFromSetting(settings->shadows.pcssLightAngle);
+    if (pcssEnable > 0.5f && pcssLightAngle > 0.0f) {
+      const WorldPenumbra w = WorldPenumbraFor(pcssLightAngle, s_worldPcss[1], s_worldPcss[2], s_worldPcss[3]);
+      ubo.params3.w = w.search;
+      ubo.params4.x = w.minRadius;
+      ubo.params4.y = w.maxRadius;
+      ubo.params4.z = -std::tan(pcssLightAngle * 0.0174532925f);
       ubo.params6.w = 0.0f;
+      static float s_loggedAngle = -1.0f;
+      if (pcssLightAngle != s_loggedAngle) {
+        s_loggedAngle = pcssLightAngle;
+        Logger::info(str::format("WarVK PCSS softness: angle=", pcssLightAngle, " deg search=", w.search,
+            " min=", w.minRadius, " max=", w.maxRadius, " (world units)"));
+      }
     }
 
     if (semanticReceiverStabilityActive) {

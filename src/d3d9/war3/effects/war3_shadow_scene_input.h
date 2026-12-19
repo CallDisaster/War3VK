@@ -42,10 +42,10 @@ namespace dxvk::war3::effects {
 // The Lighting table names every field of these structs. A field added to one
 // of them changes its size: add the field to WAR3_SCENE_LIGHTING_FIELDS, then
 // update the size here.
-static_assert(sizeof(War3DirectionalLightSettings) == 40 && sizeof(War3ShadowSettings) == 280
+static_assert(sizeof(War3DirectionalLightSettings) == 40 && sizeof(War3ShadowSettings) == 288
     && sizeof(War3DayNightSettings) == 104 && sizeof(War3RenderSettings::ambient) == 20,
     "a lighting setting was added or removed: carry it in WAR3_SCENE_LIGHTING_FIELDS");
-static_assert(scene::LightingBytes == 492, "Lighting record layout");
+static_assert(scene::LightingBytes == 496, "Lighting record layout");
 // The Outline record names every field of War3OccludedOutlineSettings.
 static_assert(sizeof(War3OccludedOutlineSettings) == 28,
     "an outline setting was added or removed: carry it in the Outline record");

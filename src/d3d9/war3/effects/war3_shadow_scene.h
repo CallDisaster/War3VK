@@ -98,7 +98,8 @@ constexpr uint32_t FogVolumesSchema = 16;
   F(casterDepthBias, shadows.casterDepthBias, 1.0f) \
   F(casterSlopeBias, shadows.casterSlopeBias, 1.5f) \
   F(casterBiasClamp, shadows.casterBiasClamp, 0.001f) \
-  B(pcssEnabled, shadows.pcssEnabled, 1) \
+  B(pcssEnabled, shadows.pcssEnabled, 0) \
+  F(pcssLightAngle, shadows.pcssLightAngle, 1.0f) \
   F(pcssSearchRadius, shadows.pcssSearchRadius, 6.0f) \
   F(pcssMinRadius, shadows.pcssMinRadius, 1.0f) \
   F(pcssMaxRadius, shadows.pcssMaxRadius, 3.0f) \

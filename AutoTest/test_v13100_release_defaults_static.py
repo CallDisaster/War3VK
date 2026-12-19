@@ -1,7 +1,9 @@
-"""1.31.00 player defaults (source contracts only).
+"""1.31 player defaults (source contracts only).
 
-On by default: the oblique CSM fit down to a 2 degree sun, world-scale PCSS, the enlarged
-geoset rings and the x64 host's deferred depth-only clear (KK shadows).
+On by default: the oblique CSM fit down to a 2 degree sun, the enlarged geoset rings and the
+x64 host's deferred depth-only clear (KK shadows).
+PCSS: on in 1.31.00/1.31.01, off since 1.31.02 (PCF; players found the default too soft). With
+it on the penumbra is world-scale and its softness is the player's Shadows.PcssSoftness.
 Off by default: the KK depth and big-texture diagnostics (WarVK\\x64\\diag.txt or
 WarVK_EvidenceStart.cmd diag turn them on), the physical sky and the editor live link.
 The player package carries no diag.txt.
@@ -23,15 +25,27 @@ class ShadowDefaultTests(unittest.TestCase):
         self.assertIn("float deg = v.empty() ? 2.0f : float(std::atof(v.c_str()));", csm)
         self.assertIn("if (!(std::isfinite(deg) && deg >= 2.0f && deg <= 45.0f))\n      deg = 2.0f;", csm)
 
-    def test_pcss_is_on_with_a_world_scale_penumbra(self):
+    def test_pcss_is_off_and_its_softness_is_a_player_setting(self):
         settings = read("src/d3d9/d3d9_war3_settings.h")
-        self.assertIn("bool pcssEnabled = true;", settings)
-        self.assertNotIn("bool pcssEnabled = false;", settings)
+        self.assertIn("bool pcssEnabled = false;", settings)
+        self.assertNotIn("bool pcssEnabled = true;", settings)
+        self.assertIn("float pcssLightAngle = 1.0f;", settings)
+        self.assertIn("return std::isfinite(degrees) ? std::clamp(degrees, 0.25f, 3.0f) : 1.0f;", settings)
+        scene = read("src/d3d9/war3/effects/war3_shadow_scene.h")
+        self.assertIn("B(pcssEnabled, shadows.pcssEnabled, 0)", scene)
+        self.assertIn("F(pcssLightAngle, shadows.pcssLightAngle, 1.0f)", scene)
+        player = read("src/d3d9/war3/platform/war3_player_settings.cpp")
+        self.assertIn('F_BOOL("Shadows.Pcss", shadows.pcssEnabled),', player)
+        self.assertIn('F("Shadows.PcssSoftness", shadows.pcssLightAngle, 0.25, 3),', player)
         shadow = read("src/d3d9/d3d9_war3_shadow.cpp")
-        # 1 degree light radius; search, min and max in world units.
-        self.assertIn("std::array<float, 4> v = {1.0f, 12.0f, 0.75f, 16.0f};", shadow)
-        self.assertIn('F_BOOL("Shadows.Pcss", shadows.pcssEnabled),',
-                      read("src/d3d9/war3/platform/war3_player_settings.cpp"))
+        # The setting gives the angle unless WARVK_PCSS_LIGHT_ANGLE does; search, min and
+        # max are world units at 1 degree, and search and max grow with the angle.
+        self.assertIn("std::array<float, 4> v = {-1.0f, 12.0f, 0.75f, 16.0f}; // v[0] < 0: the setting", shadow)
+        self.assertIn(": PcssLightAngleFromSetting(settings->shadows.pcssLightAngle);", shadow)
+        self.assertIn("w.search = std::clamp(search1 * degrees, 0.5f, 128.0f);", settings)
+        self.assertIn("w.maxRadius = std::clamp(max1 * degrees, std::max(min1, 0.5f), 128.0f);", settings)
+        panel = read("src/d3d9/war3/ui/war3_imgui.cpp")
+        self.assertIn('ImGui::SliderFloat("软阴影程度", &settings.shadows.pcssLightAngle,', panel)
 
 
 class GameDefaultTests(unittest.TestCase):

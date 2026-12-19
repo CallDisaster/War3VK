@@ -111,6 +111,7 @@ const Field kFields[] = {
     F("Shadows.LockSunTime", shadows.lockSunTime, 0, 1),
     F_BOOL("Shadows.StableSnap", shadows.stableSnapWhenSunMoving),
     F_BOOL("Shadows.Pcss", shadows.pcssEnabled),
+    F("Shadows.PcssSoftness", shadows.pcssLightAngle, 0.25, 3),
     F("Shadows.ReceiverMode", shadows.receiverMode, 0, 2),
     F("Shadows.NormalBiasScale", shadows.normalBiasScale, 0, 0.01),
     F("Shadows.FilterMode", shadows.filterMode, 0, 1),

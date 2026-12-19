@@ -31,6 +31,7 @@
 #include "../effects/war3_sun_cycle.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd,
                                                              UINT msg,
@@ -1653,11 +1654,23 @@ void War3Imgui::drawDebugWindow() {
             War3RenderState::SetNativeShadowMode(
                 static_cast<uint32_t>(nativeShadowMode));
           }
-          const char *shadowModes[] = {"PCF", "PCSS"};
+          const char *shadowModes[] = {"PCF（边缘清晰）", "PCSS（软阴影）"};
           int shadowMode = settings.shadows.pcssEnabled ? 1 : 0;
           if (ImGui::Combo("阴影方案", &shadowMode, shadowModes,
                            IM_ARRAYSIZE(shadowModes))) {
             settings.shadows.pcssEnabled = (shadowMode == 1);
+          }
+          if (settings.shadows.pcssEnabled) {
+            // Shadows.PcssSoftness: the light's angular radius in degrees
+            // (d3d9_war3_shadow.cpp, world-scale penumbra).
+            ImGui::SliderFloat("软阴影程度", &settings.shadows.pcssLightAngle,
+                               0.25f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            const WorldPenumbra penumbra = WorldPenumbraFor(
+                PcssLightAngleFromSetting(settings.shadows.pcssLightAngle),
+                12.0f, 0.75f, 16.0f);
+            ImGui::TextWrapped("越往右影子边缘越虚：离投影的物体越远越虚，贴着物体的地方"
+                               "仍然清晰。1.00 是 1.31.00 的效果；现在边缘最多虚化约 %.0f 厘米。",
+                               penumbra.maxRadius * 2.5f);
           }
           const char *receiverModes[] = {"Legacy", "NormalBias", "Adaptive"};
           int receiverMode = static_cast<int>(settings.shadows.receiverMode);
@@ -1729,16 +1742,21 @@ void War3Imgui::drawDebugWindow() {
               settings.shadows.pcssSearchKernel =
                   static_cast<War3ShadowPcssSearchKernel>(pcssSearchKernel);
             }
-            ImGui::SliderFloat("PCSS 搜索半径",
-                               &settings.shadows.pcssSearchRadius, 1.0f, 12.0f,
-                               "%.2f");
-            ImGui::SliderFloat("PCSS 最小半径", &settings.shadows.pcssMinRadius,
-                               0.5f, 4.0f, "%.2f");
-            ImGui::SliderFloat("PCSS 最大半径", &settings.shadows.pcssMaxRadius,
-                               1.0f, 8.0f, "%.2f");
-            ImGui::SliderFloat("PCSS 深度缩放",
-                               &settings.shadows.pcssDepthScale, 10.0f, 80.0f,
-                               "%.2f");
+            // The texel model's radii: only with WARVK_PCSS_LIGHT_ANGLE=0. The
+            // world-scale penumbra ignores them ("软阴影程度" above).
+            const char* pcssAngleEnv = std::getenv("WARVK_PCSS_LIGHT_ANGLE");
+            if (pcssAngleEnv && std::atof(pcssAngleEnv) <= 0.0) {
+              ImGui::SliderFloat("PCSS 搜索半径",
+                                 &settings.shadows.pcssSearchRadius, 1.0f, 12.0f,
+                                 "%.2f");
+              ImGui::SliderFloat("PCSS 最小半径", &settings.shadows.pcssMinRadius,
+                                 0.5f, 4.0f, "%.2f");
+              ImGui::SliderFloat("PCSS 最大半径", &settings.shadows.pcssMaxRadius,
+                                 1.0f, 8.0f, "%.2f");
+              ImGui::SliderFloat("PCSS 深度缩放",
+                                 &settings.shadows.pcssDepthScale, 10.0f, 80.0f,
+                                 "%.2f");
+            }
           }
           ImGui::Checkbox("Alpha 阴影 Hash",
                           &settings.shadows.alphaShadowHashed);

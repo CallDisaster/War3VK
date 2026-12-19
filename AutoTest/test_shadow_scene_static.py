@@ -203,8 +203,8 @@ class ShadowSeam(unittest.TestCase):
         table = table[:table.index("\n\n")]
         rows = re.findall(r"^\s*([BUQFEV])\((\w+),\s*([\w.]+),", table, re.M)
         words = sum({"Q": 2, "V": 4}.get(kind, 1) for kind, _, _ in rows)
-        self.assertEqual(123, words)
-        self.assertIn("static_assert(scene::LightingBytes == 492", self.input)
+        self.assertEqual(124, words)
+        self.assertIn("static_assert(scene::LightingBytes == 496", self.input)
         names = [name for _, name, _ in rows]
         paths = [path for _, _, path in rows]
         self.assertEqual(len(names), len(set(names)))
@@ -213,7 +213,7 @@ class ShadowSeam(unittest.TestCase):
         self.assertEqual({"sun", "shadows", "dayNight", "ambient"},
                          {path.split(".")[0] for path in paths})
         # A setting added to one of them stops the build until the table has it.
-        self.assertIn("sizeof(War3DirectionalLightSettings) == 40 && sizeof(War3ShadowSettings) == 280",
+        self.assertIn("sizeof(War3DirectionalLightSettings) == 40 && sizeof(War3ShadowSettings) == 288",
                       self.input)
         self.assertIn("sizeof(War3DayNightSettings) == 104 && sizeof(War3RenderSettings::ambient) == 20",
                       self.input)

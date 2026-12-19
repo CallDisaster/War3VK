@@ -2,6 +2,9 @@
 
 #include "d3d9_war3_csm.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace dxvk {
 
 /**
@@ -102,10 +105,16 @@ struct War3ShadowSettings {
   // be pushed far behind themselves and lose their contact with the ground.
   float casterBiasClamp = 0.001f;
 
-  // On by default since 2026-11-28: the x64 host then draws a world-scale
-  // penumbra (1 degree light radius, d3d9_war3_shadow.cpp). The texel fields
-  // below are the older model, used when WARVK_PCSS_LIGHT_ANGLE=0.
-  bool pcssEnabled = true;
+  // Off by default since 1.31.02 (PCF, sharp edges; players found the
+  // 1.31.00 default too soft). With it on, the penumbra is world-scale
+  // (d3d9_war3_shadow.cpp): pcssLightAngle below sets how soft. The texel
+  // fields after it are the older model, used when WARVK_PCSS_LIGHT_ANGLE=0.
+  bool pcssEnabled = false;
+  // The light's angular radius in degrees, the player's "软阴影程度"
+  // (Shadows.PcssSoftness): the penumbra grows with the distance between a
+  // shadow and what casts it, by tan(angle); its search and largest radius
+  // grow with the angle too. 1.0 is the 1.31.00 look; 0.25 to 3.
+  float pcssLightAngle = 1.0f;
   float pcssSearchRadius = 6.0f;
   float pcssMinRadius = 1.0f;
   float pcssMaxRadius = 3.0f;
@@ -212,6 +221,27 @@ struct War3ShadowSettings {
 
   War3ShadowDebugMode debugMode = War3ShadowDebugMode::None;
 };
+
+// Shadows.PcssSoftness as the shadow pass uses it: degrees, 0.25 to 3.
+inline float PcssLightAngleFromSetting(float degrees) {
+  return std::isfinite(degrees) ? std::clamp(degrees, 0.25f, 3.0f) : 1.0f;
+}
+
+// The world-scale penumbra of a light of `degrees` angular radius, from the
+// radii at 1 degree (world units): the search and largest radius grow with
+// the angle, the smallest does not.
+struct WorldPenumbra {
+  float search = 12.0f;
+  float minRadius = 0.75f;
+  float maxRadius = 16.0f;
+};
+inline WorldPenumbra WorldPenumbraFor(float degrees, float search1, float min1, float max1) {
+  WorldPenumbra w;
+  w.search = std::clamp(search1 * degrees, 0.5f, 128.0f);
+  w.minRadius = min1;
+  w.maxRadius = std::clamp(max1 * degrees, std::max(min1, 0.5f), 128.0f);
+  return w;
+}
 
 enum class War3AAMode : uint8_t {
   None = 0,
