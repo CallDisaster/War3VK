@@ -12,7 +12,7 @@ from package_v122_release import (make_archive, verify_archive, verify_win32, ve
 
 class ReleaseArchiveTests(unittest.TestCase):
     def test_patch_version_and_player_identity(self):
-        self.assertEqual(VERSION, '1.31.01')
+        self.assertEqual(VERSION, '1.31.02')
         self.assertEqual(PLAYER_RUNNING_PREDECESSOR_SHA,
             '1FFE0BD14C51C8E1D2A9EB94425A06260CD4B480A7CA735E13E946EA93EE35CF')
         with tempfile.TemporaryDirectory() as tmp:
@@ -20,7 +20,7 @@ class ReleaseArchiveTests(unittest.TestCase):
             (package / 'README.md').write_text('payload', encoding='utf-8')
             make_archive(package, root / 'p.zip', ('README.md',), {})
             manifest = json.loads((package / 'manifest.json').read_text())
-            self.assertEqual(manifest['version'], '1.31.01')
+            self.assertEqual(manifest['version'], '1.31.02')
 
     def test_actual_pe_reader_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -55,7 +55,7 @@ class ReleaseArchiveTests(unittest.TestCase):
         auto = (repo / 'src/d3d9/war3/platform/war3_proxy_auto.cpp').read_text(encoding='utf-8')
         for name in ('warvk-d3d9-front.dll', 'warvk-d3d9-host.exe', 'dxvk.conf'):
             self.assertIn(name, auto)
-        self.assertEqual(FRONT_SHA256, '6FFA941811FC58FBBDA10D8DA3E68D31B93BED7E5E58D6047DD2F87D289EB57B')
+        self.assertEqual(FRONT_SHA256, 'F2AA2CA1764CDDAE8FFE98FAD6C0184D9AFDF1B2ECA3E3F3F38806C407A6718A')
         self.assertEqual(foreign_imports(['KERNEL32.dll', 'api-ms-win-crt-runtime-l1-1-0.dll', 'USER32.dll']), [])
         self.assertEqual(foreign_imports(['KERNEL32.dll', 'libc++.dll', 'libwinpthread-1.dll']),
                          ['libc++.dll', 'libwinpthread-1.dll'])

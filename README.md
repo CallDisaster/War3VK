@@ -1,10 +1,15 @@
-# WarVK 1.31.01
+# WarVK 1.31.02
 
 [简体中文](README_CN.md) · [Changelog](CHANGELOG.md) · [Map-author API](WarVK/README.md) · [Downloads](https://github.com/CallDisaster/War3VK/releases/latest)
 
 WarVK enhances **Warcraft III 1.27a (32-bit)** using a DXVK-derived D3D9-to-Vulkan backend. It adds directional/point shadows, volumetric lighting, local fog, post-processing, diagnostics and a bounded JASS API, without changing map gameplay. Since 1.30 the Vulkan renderer runs in a separate 64-bit process by default, which gives the game's own 32-bit address space about 500 MiB back.
 
-## Changes in 1.31.01
+## Changes in 1.31.02
+
+- **Shadows default to PCF again (sharp edges).** For soft shadows choose "PCSS（软阴影）" under 阴影方案 in the Ctrl+F1 panel, then set how soft with the new 软阴影程度 slider (`Shadows.Pcss=1` and `Shadows.PcssSoftness` in `settings.ini`; 1.00 looks as in 1.31.01).
+- **No more freeze when the GPU device is lost.** Under 64-bit rendering a graphics driver failure now shows the "渲染进程已停止" dialog and closes the game instead of leaving it frozen; the report names the GPU, driver, version and the failure, and a copy goes into the run's log folder. See the [changelog](CHANGELOG.md).
+
+### Earlier in 1.31.01
 
 - **Black start screen on the KK platform, fixed.** The map moves the unit portrait off screen; the 64-bit renderer's front end refused such a viewport, so the portrait's black backing covered the whole screen. It now takes any viewport, as the single-process mode does, and draws only the part inside the screen; confirmed on KK with 我在峡谷打僵尸 (start screen and shadows). Only the 64-bit renderer changed. See the [changelog](CHANGELOG.md).
 
@@ -12,7 +17,7 @@ WarVK enhances **Warcraft III 1.27a (32-bit)** using a DXVK-derived D3D9-to-Vulk
 
 - **Lighting after loading a save, fixed.** After loading a save from the main menu, WarVK's lighting and shadows could stay off for good (on maps with no computer players and no waiting triggers). WarVK now starts when the world is first drawn after the load, in both the single-process and the 64-bit mode. An outside contributor found the cause and sent a patch; this release reimplements the same idea. Thank you.
 - **KK platform.** The black screen of maps under 64-bit rendering is fixed: the texture size limit went from 1024 to 16384, and textures with levels that were never uploaded now draw (confirmed on KK with 我在峡谷打僵尸). Shadows missing on KK are fixed too: the depth-only clear KK issues after the world is drawn now waits until the shadows are drawn (verified in the sandbox, not yet on KK itself). The full-screen start image was still black (fixed in 1.31.01).
-- **Steadier sun shadows.** The shadow cascades stay fixed in world space and no longer turn with the sun down to a 2° sun; at dusk on Lost Temple, about 29% (sun near 12.5°) to 71% (near 10°) fewer flickering shadow-edge pixels than 1.30.00; soft shadows (PCSS) are on by default, with a world-scale penumbra under 64-bit rendering.
+- **Steadier sun shadows.** The shadow cascades stay fixed in world space and no longer turn with the sun down to a 2° sun; at dusk on Lost Temple, about 29% (sun near 12.5°) to 71% (near 10°) fewer flickering shadow-edge pixels than 1.30.00; soft shadows (PCSS) are on by default (PCF again by default since 1.31.02), with a world-scale penumbra under 64-bit rendering.
 - **Point lights.** They no longer vanish when both sun shadows and the outline are off; a point-light shadow that changes its caster now fades out and in.
 - **For map authors (Audastra 0.6.0's WarVK plug-in writes these).** Surface materials (normal, ORM, detail colour, layered detail, water types; 64-bit rendering); three new JASS functions for camera limits, far doodads and hiding the game's ground; geosets above 16,384 vertices now draw by default (players without WarVK still don't see them).
 - **Experimental.** A physical sky (64-bit rendering, off by default; `physicalSky.enabled=1` in `settings.ini`).
@@ -129,7 +134,7 @@ The old path did not "wait a fixed 5 ms per frame"; reading back the back buffer
 - Only verified executable/Game.dll signatures are supported; unknown layouts are not guessed.
 
 1. Fully exit Warcraft III and the editor; back up any existing `d3d9.dll` separately.
-2. Extract all of **WarVK-1.31.01-win32.zip** into the folder of `war3.exe`: `d3d9.dll` and the `WarVK` folder (with `x64` inside) should sit right beside `war3.exe`.
+2. Extract all of **WarVK-1.31.02-win32.zip** into the folder of `war3.exe`: `d3d9.dll` and the `WarVK` folder (with `x64` inside) should sit right beside `war3.exe`.
 3. Start normally. `warvk-d3d9-host.exe` under Task Manager's Details means 64-bit rendering is on; each start's logs are in `WarVK\logs`.
 4. Press **Ctrl+F1** for settings and Render Stats. Normal optimizations do not require recording.
 
@@ -167,7 +172,7 @@ Fully exit before restoring the backed-up DLL. To stop using 64-bit rendering fo
 
 ## Development / licensing
 
-Product/JAPI display: **1.31.01**; subsequent fixes retain the 1.31 numbering series. External Shader API remains **1.2.0**, JASS wire remains **warvk:v1**; existing scripts do not need an ABI migration.
+Product/JAPI display: **1.31.02**; subsequent fixes retain the 1.31 numbering series. External Shader API remains **1.2.0**, JASS wire remains **warvk:v1**; existing scripts do not need an ABI migration.
 
 Runtime code: `src/d3d9/`; Warcraft integration: `src/d3d9/war3/`; shaders: `subprojects/war3fx/`; author integration: `WarVK/`; tests: `AutoTest/`. Use pinned dependencies and explicit release options, not an old diagnostic build directory. See [release scope](docs/RELEASE_1.30.00.md).
 

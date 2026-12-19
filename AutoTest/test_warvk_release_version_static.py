@@ -11,15 +11,15 @@ class WarVkReleaseVersionStaticTests(unittest.TestCase):
         return (ROOT / relative_path).read_text(encoding="utf-8")
 
     def test_product_version_sources_are_1_31_01(self):
-        self.assertIn("version : '1.31.01'", self.read("meson.build"))
-        self.assertEqual(self.read("RELEASE").strip(), "1.31.01")
+        self.assertIn("version : '1.31.02'", self.read("meson.build"))
+        self.assertEqual(self.read("RELEASE").strip(), "1.31.02")
         self.assertIn(
-            '#define DXVK_VERSION "1.31.01"', self.read("version.h")
+            '#define DXVK_VERSION "1.31.02"', self.read("version.h")
         )
 
         resource = self.read("src/d3d9/version.rc")
-        self.assertIn("FILEVERSION        1,31,1,0", resource)
-        self.assertIn('VALUE "ProductVersion",   "1.31.01"', resource)
+        self.assertIn("FILEVERSION        1,31,2,0", resource)
+        self.assertIn('VALUE "ProductVersion",   "1.31.02"', resource)
 
     def test_public_api_versions_are_1_2_0(self):
         shader_api = self.read("src/d3d9/war3_shader_api.h")
@@ -29,16 +29,16 @@ class WarVkReleaseVersionStaticTests(unittest.TestCase):
         self.assertEqual(values, {"MAJOR": "1", "MINOR": "2", "PATCH": "0"})
 
         japi = self.read("src/d3d9/war3/japi/war3_japi_v1.cpp")
-        self.assertIn('kApiVersion = "WarVK JAPI 1.31.01"', japi)
+        self.assertIn('kApiVersion = "WarVK JAPI 1.31.02"', japi)
         self.assertIn('kCanonicalVersion = "v1"', japi)
 
     def test_published_docs_are_v131_and_keep_v121_history(self):
         readme = self.read("README.md")
         readme_cn = self.read("README_CN.md")
         changelog = self.read("CHANGELOG.md")
-        self.assertIn("# WarVK 1.31.01", readme)
-        self.assertIn("# WarVK 1.31.01", readme_cn)
-        self.assertIn("## v1.31.01", changelog)
+        self.assertIn("# WarVK 1.31.02", readme)
+        self.assertIn("# WarVK 1.31.02", readme_cn)
+        self.assertIn("## v1.31.02", changelog)
         self.assertIn("## v1.31.00", changelog)
         self.assertIn("## v1.30.00", changelog)
         self.assertIn("## v1.22.03", changelog)
@@ -46,8 +46,8 @@ class WarVkReleaseVersionStaticTests(unittest.TestCase):
         self.assertIn("## v1.22.01", changelog)
         self.assertIn("## v1.22.00", changelog)
         self.assertIn("## v1.21.00", changelog)
-        self.assertIn("1.31.01", readme)
-        self.assertIn("1.31.01", readme_cn)
+        self.assertIn("1.31.02", readme)
+        self.assertIn("1.31.02", readme_cn)
         self.assertIn("Vulkan 1.3", readme)
         self.assertIn("Vulkan 1.3", readme_cn)
 
