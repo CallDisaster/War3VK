@@ -17,6 +17,7 @@
 #include "war3/core/war3_internal_test_config.h"
 #include "war3/render/war3_sun_light_policy.h"
 #include "war3/core/war3_game_structs.h"
+#include "war3/game/war3_geoset_rings.h"
 #include "war3/core/war3_memory.h"
 #include "war3/core/war3_net_event_hook.h"
 #include "war3/core/war3_runtime_profile.h"
@@ -9014,6 +9015,7 @@ D3D9DeviceEx::~D3D9DeviceEx() {
     m_war3InstanceBuffer.release();
     return;
   }
+  war3::game::ReleaseGeosetRings();
 #if defined(WARVK_D3D9_MIGRATION_CENSUS_DEV)
   MigrationLog("normal-device-destruction");
 #endif

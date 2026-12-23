@@ -7,6 +7,7 @@
 #include "war3_proxy_overlay.h"
 #include "war3_proxy_services.h"
 #include "../core/war3_d3d9_observer.h"
+#include "../game/war3_bone_pool.h"
 #include "../game/war3_geoset_rings.h"
 #include "../core/war3_internal_test_config.h"
 #include "../model/war3_model_hook.h"
@@ -297,6 +298,7 @@ void ConnectCreatedDevice(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS&
   }
   if (observed == 0)
     game::AcquireGeosetRings();
+  game::EnlargeBonePool();
   g_device = device;
   g_width.store(parameters.BackBufferWidth, std::memory_order_relaxed);
   g_height.store(parameters.BackBufferHeight, std::memory_order_relaxed);

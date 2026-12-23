@@ -117,6 +117,7 @@ d3d9_src = [
   'war3/japi/war3_japi_v1.cpp',
   'war3/game/war3_camera_limits.cpp',
   'war3/game/war3_geoset_rings.cpp',
+  'war3/game/war3_bone_pool.cpp',
   'war3/game/war3_far_doodads.cpp',
   'war3/japi/war3_module_loader.cpp',
   'war3/core/war3_memory.cpp',
@@ -758,6 +759,9 @@ if host_machine.cpu_family() == 'x86'
   geoset_rings_test = executable('war3_geoset_rings_test', 'war3/game/tests/war3_geoset_rings_test.cpp',
     include_directories : [dxvk_include_path], install : false)
   test('war3_geoset_rings', geoset_rings_test, timeout : 30)
+  bone_pool_test = executable('war3_bone_pool_test', 'war3/game/tests/war3_bone_pool_test.cpp',
+    include_directories : [dxvk_include_path], install : false)
+  test('war3_bone_pool', bone_pool_test, timeout : 30)
   far_doodads_test = executable('war3_far_doodads_test',
     ['war3/game/tests/war3_far_doodads_test.cpp', 'war3/game/war3_geoset_rings.cpp'],
     include_directories : [dxvk_include_path,minhook_inc_path], link_with : [minhook_lib], install : false)

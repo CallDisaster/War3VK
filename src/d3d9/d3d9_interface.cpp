@@ -5,6 +5,8 @@
 #include "d3d9_device.h"
 #include "d3d9_bridge.h"
 #include "d3d9_war3_hook.h"
+#include "war3/game/war3_bone_pool.h"
+#include "war3/game/war3_geoset_rings.h"
 #include "war3/platform/war3_startup_error.h"
 
 #include "../util/util_singleton.h"
@@ -461,6 +463,9 @@ namespace dxvk {
       TraceD3D9Interface("create-dxvk-device-end", traceOrdinal, dxvkDevice.ptr());
 
       TraceD3D9Interface("device-ctor-begin", traceOrdinal, this);
+      // The game sizes its dynamic vertex and index rings right after
+      // CreateDevice returns; ~D3D9DeviceEx releases this.
+      war3::game::AcquireGeosetRings();
       // InitialReset creates device-owned children via public D3D9 APIs.
       // Keep a real public owner while those temporary references come/go.
       Com<D3D9DeviceEx> device = new D3D9DeviceEx(
@@ -482,6 +487,7 @@ namespace dxvk {
 
       // Install War3 Hooks immediately after device creation
       TraceD3D9Interface("install-hooks-begin", traceOrdinal, device.ptr());
+      war3::game::EnlargeBonePool();
       War3Hook::InstallHooks(device.ptr());
       TraceD3D9Interface("install-hooks-end", traceOrdinal, device.ptr());
       *ppReturnedDeviceInterface = device.ref();
