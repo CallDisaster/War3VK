@@ -541,6 +541,7 @@ struct War3WaterSettings {
   // The water's surface: reflection, the sun's glint, the colour of depth.
   bool surfaceEnabled = true;
   float reflection = 0.6f;  // 0..1
+  float modelReflection = 0.5f; // 0..1, the units, buildings and trees above it (render host)
   float specular = 1.0f;    // 0..2, the sun's glint
   float waveScale = 1.0f;   // 0..2, how much the ripples bend the surface
   float waveSpeed = 1.0f;   // 0..3, how fast the water flows

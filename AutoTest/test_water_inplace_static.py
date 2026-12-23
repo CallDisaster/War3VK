@@ -50,17 +50,19 @@ class InPlaceWater(unittest.TestCase):
         # The film's actor-only mode decodes casters too; only the water scene marks water.
         self.assertRegex(inspect, r"\(inspectWater \|\| actorOnly\) && schema == uint32_t\(d9::AnnotationSchema::ShadowCaster\) &&\s*"
                                   r"d9::scene::DecodeShadowCaster\(data, bytes, annotatedCasters\[index\]\)")
-        self.assertRegex(inspect, r"if \(inspectWater && d9::scene::IsWaterSurfaceRecord\(annotatedCasters\[index\]\)\)"
+        self.assertRegex(inspect, r"if \(inspectWater && d9::scene::IsWaterSurfaceRecord\(record\)\)"
                                   r"\s*waterMask \|= 1u << index;")
         apply = body(MAIN, "HRESULT apply(")
-        self.assertLess(apply.index("!pendingAnnotations.binds(h)"), apply.index("!inspectAnnotations(waterMask)"))
+        self.assertLess(apply.index("!pendingAnnotations.binds(h)"), apply.index("!inspectAnnotations(waterMask, mirrorMask)"))
         for op, masked in (("Draw", "drawBatch(&s,1"), ("DrawFixed", "drawFixedBatch(&state,&fixed,1"),
                            ("DrawBatch", "drawBatch(states.data(),count"),
                            ("DrawFixedDeltaBatch", "drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count")):
             with self.subTest(op=op):
                 # The dispatch case itself (an earlier switch lists the same ops without a body).
                 dispatch = body(apply, f"case d9::Op::{op}:{{")
-                draw = f"if (waterMask) gpu->{masked},casterSpans.data(),waterMask);"
+                # The game's own pipeline draws the models: only those batches name what the water mirrors.
+                draw = (f"if (waterMask | mirrorMask) gpu->{masked},casterSpans.data(),waterMask,mirrorMask);" if "Fixed" in op
+                        else f"if (waterMask) gpu->{masked},casterSpans.data(),waterMask);")
                 self.assertLess(dispatch.index(draw), dispatch.index("if(annotated)deliverAnnotations("))
                 self.assertIn("else gpu->draw", dispatch)
         self.assertIn("case d9::Op::DrawFixedBatch:case d9::Op::DrawFixedDeltaBatch:", apply)
@@ -74,6 +76,78 @@ class InPlaceWater(unittest.TestCase):
                 self.assertEqual(len(records), loops)
                 self.assertTrue(all(call.endswith("waterMask & (1u << i)") for call in records))
                 self.assertIn("spans ? spans + i : nullptr", batch)
+
+    def test_models_are_mirrored_before_the_first_water_draw(self):
+        # Whatever stands or flies over the ground, by the class of its record; never the ground or the water.
+        inspect = body(MAIN, "bool inspectAnnotations(")
+        self.assertRegex(inspect, r"else if \(inspectWater && d9::scene::ClassifyCaster\([^;]+!= d9::scene::CasterClass::Terrain\)"
+                                  r"\s*mirrorMask \|= 1u << index;")
+        # In the stream only, where every draw of the frame shares one open list.
+        batch = body(BACKEND, "void D3D9Backend::drawFixedBatch(")
+        stream = body(batch[batch.index("const auto recordBatch ="):], "if(owner.streamMode)")
+        self.assertIn("if((waterMask&(1u<<i))&&drawMirror())previous=nullptr;", stream)
+        self.assertLess(stream.index("drawMirror()"), stream.index("recordDraw(states[i]"))
+        self.assertLess(stream.index("recordDraw(states[i]"), stream.index("keepForMirror(states[i]"))
+        self.assertEqual(BACKEND.count("keepForMirror("), 2)
+        begin = body(BACKEND, "void D3D9Backend::beginWaterScene(")
+        self.assertIn("collecting = owner.streamMode && !owner.cinema && owner.water->mirrorStrength() > 0.0f;", begin)
+        self.assertLess(begin.index("owner.water->beginScene("), begin.index("owner.mirror->draws.clear();"))
+        # The kept draws name live buffers: written or gone only after the replay, or with it.
+        upload = body(BACKEND, "void D3D9Backend::uploadBuffer(")
+        self.assertRegex(upload, r"if \(!\(slot\.dynamic && mode == d9::UploadMode::NoOverwrite\)\)\s*drawMirrorBefore\(id\);")
+        self.assertLess(upload.index("drawMirrorBefore(id);"), upload.index("invalidateBuffer("))
+        destroy = body(BACKEND, "void D3D9Backend::destroy(")
+        self.assertLess(destroy.index("owner.mirror->draws.clear();"), destroy.index("slot = Owner::Buffer{};"))
+        self.assertIn("resetMirror();", body(BACKEND, "void D3D9Backend::reset("))
+        self.assertIn("m_owner->mirror->draws.clear();", body(BACKEND, "void D3D9Backend::endShadowFrame("))
+        self.assertLess(BACKEND.index("    mirror.reset();\n"), BACKEND.index("    context = nullptr;\n"))
+
+    def test_mirror_replays_the_game_state_and_leaves_it_as_it_was(self):
+        replay = body(BACKEND, "bool D3D9Backend::drawMirror(")
+        for state, kept in (("effects", "effects"), ("samplerState", "sampler"), ("additionalSamplers", "additional")):
+            self.assertLess(replay.index(f"const auto {kept} = owner.{state};"), replay.index(f"owner.{state} = draw.{kept};"))
+            self.assertLess(replay.index("CameraWinding::Mirrored"), replay.index(f"owner.{state} = {kept};"))
+        self.assertLess(replay.index("draws.swap(mirror.draws);"), replay.index("recordDraw("))
+        self.assertLess(replay.index("WaterMirror::mirrorView(draw.fixed.transforms[1], height);"), replay.index("recordDraw("))
+        self.assertLess(replay.index("recordDraw("), replay.index("owner.bindTargets();"))
+        # Its GPU time counts as the water's.
+        self.assertLess(replay.index("owner.water->beginTiming("), replay.index("recordDraw("))
+        # Without the memory for the picture: no reflection, not a stopped renderer.
+        self.assertRegex(replay, r"if \(!mirror\.bindTargets\([^;]+\)\)\s*return false;")
+        self.assertIn("catch (const DxvkError&) { }", source(HOST / "water_mirror.cpp"))
+        self.assertLess(replay.index("owner.bindTargets();"), replay.index("owner.water->endTiming("))
+        draw = body(BACKEND, "void D3D9Backend::recordDraw(")
+        self.assertIn("if(mirrored)spec.set<SpecClipPlaneCount>(1u);", draw)
+        self.assertIn("if(update.targets&&!mirrored)owner.bindTargets();", draw)
+        self.assertLess(draw.index("if(mirrored)WaterMirror::scale(viewport);"), draw.index("owner.context->setViewports(1, &viewport);"))
+        mirror = source(HOST / "water_mirror.cpp")
+        view = body(mirror, "void WaterMirror::mirrorView(")
+        self.assertIn("view.m[3][c] += 2.0f * height * view.m[2][c];", view)
+        self.assertLess(view.index("view.m[3][c] +="), view.index("view.m[2][c] = -view.m[2][c];"))
+        state = body(mirror, "void WaterMirror::mirrorState(")
+        self.assertIn("raster.setCullMode(VK_CULL_MODE_NONE);", state)
+        # Alpha is what a model leaves of the water: 1 in an empty picture, 0 under a solid model.
+        self.assertIn("empty.color.float32[3] = 1.0f;", mirror)
+        self.assertIn("blend.setAlphaOp(VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD);", state)
+        self.assertIn("blend.setAlphaOp(VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD);", state)
+
+    def test_mirrored_models_cover_the_water_by_their_own_alpha(self):
+        main = body(FS, "void main()")
+        self.assertIn("layout(set = 0, binding = 38) uniform texture2D waterMirror;", FS)
+        self.assertIn("MirrorSlot = 38;", WATER)
+        self.assertRegex(main, r"mirrored = water\.mirror\.x \* openSurface \* fogOptical")
+        self.assertIn("abs(waterPosition.z - water.mirror.y)", main)
+        models = body(main, "if (mirrored > MinReflection)")
+        self.assertIn("float keep = 1.0 - (1.0 - models.a) * mirrored;", models)
+        self.assertIn("base = vec4(base.rgb * keep + models.rgb * mirrored, base.a * keep + 1.0 - keep);", models)
+        self.assertLess(main.index("mirroredModels("), main.index("traceWaterReflection("))
+        # The picture is half the size of the game's target and starts at the same corner.
+        self.assertIn("vec2 at = 0.5 * (gl_FragCoord.xy +", body(FS, "vec4 mirroredModels("))
+        # Without a picture this frame, or with the slider at 0, nothing is read.
+        self.assertIn("u.mirror = Vector4(m_mirror ? m_settings.modelReflection : 0.0f, m_mirrorHeight, 0, 0);",
+                      body(WATER, "bool WaterInPlace::fillUniform("))
+        self.assertIn("m_mirror = nullptr;", body(WATER, "void WaterInPlace::beginScene("))
+        self.assertIn("m_mirror = nullptr;", body(WATER, "void WaterInPlace::resetTargets("))
 
     def test_first_mark_freezes_both_targets_even_if_that_draw_falls_back(self):
         bind = body(WATER, "WaterInPlace::Reason WaterInPlace::bind(")
@@ -256,7 +330,7 @@ class InPlaceWater(unittest.TestCase):
         for i, field in enumerate(fields, 9):
             self.assertRegex(body(DIAG, "inline WaterWords EncodeWater("), rf"w\[{i}\] = \w+\(s\.{field}\);")
             self.assertRegex(body(codec, "if (w[0] & InPlaceWaterWordsPresent)"), rf"s\.{field} = .*?w\[{i}\]")
-        self.assertIn("constexpr unsigned WaterTailSettings = 7;", DIAG)
+        self.assertIn("constexpr unsigned WaterTailSettings = 8;", DIAG)
         self.assertIn("constexpr unsigned WaterTailWords = 8;", DIAG)
         self.assertRegex(write, r"i < waterTailWords; \+\+i\)\s*tail\[i\] = i < WaterTailSettings \? LONG\(words\[LegacyWaterWords \+ i\]\) : 0;")
         self.assertLess(read.index("next[14] = 0x7fc00000u"), read.index("i < std::min(waterTailWords, WaterTailSettings)"))
@@ -267,7 +341,11 @@ class InPlaceWater(unittest.TestCase):
         self.assertIn("InPlaceWaterWordsPresent | WaterFlowPresent |", body(DIAG, "inline WaterWords EncodeWater("))
         self.assertIn("w[15] = FloatWord(s.flowDirection);", body(DIAG, "inline WaterWords EncodeWater("))
         self.assertRegex(codec, r"if \(w\[0\] & WaterFlowPresent\)\s*s\.flowDirection = value\(w\[15\], 0\.0f, 360\.0f, s\.flowDirection\);")
-        self.assertNotRegex(codec, r"w\[16\]")
+        # The mirrored models' strength: the last word, with its own bit for the same reason.
+        self.assertIn("constexpr uint32_t WaterModelsPresent = 0x10000000u;", DIAG)
+        self.assertRegex(body(DIAG, "inline WaterWords EncodeWater("), r"WaterFlowPresent \| WaterModelsPresent \|\s*\(s\.surfaceEnabled")
+        self.assertIn("w[16] = FloatWord(s.modelReflection);", body(DIAG, "inline WaterWords EncodeWater("))
+        self.assertRegex(codec, r"if \(w\[0\] & WaterModelsPresent\)\s*s\.modelReflection = value\(w\[16\], 0\.0f, 1\.0f, s\.modelReflection\);")
 
     def test_draw_light_camera_and_optics_reach_the_fragment(self):
         fill = body(WATER, "bool WaterInPlace::fillUniform(")
@@ -288,13 +366,13 @@ class InPlaceWater(unittest.TestCase):
         layout = body(FS, "uniform WaterFragment")
         names = re.findall(r"\b(?:mat4|vec[24])\s+([^;]+);", layout)
         self.assertEqual(", ".join(names).replace(" ", "").split(","),
-                         "world invViewProj view viewProj viewport depthRange controls waves forwardXY camera toSun sunColor ambient lightControls flow".split())
+                         "world invViewProj view viewProj viewport depthRange controls waves forwardXY camera toSun sunColor ambient lightControls flow mirror".split())
         for name, offset in (("world", 0), ("invViewProj", 64), ("view", 128), ("viewProj", 192),
                              ("viewport", 256), ("depthRange", 272), ("controls", 288), ("time", 304),
                              ("forwardX", 312), ("camera", 320), ("toSun", 336), ("sunColor", 352),
-                             ("ambient", 368), ("lightControls", 384), ("flow", 400)):
+                             ("ambient", 368), ("lightControls", 384), ("flow", 400), ("mirror", 416)):
             self.assertIn(f"offsetof(Uniform, {name}) == {offset}", HEADER)
-        self.assertIn("sizeof(Uniform) == 416", HEADER)
+        self.assertIn("sizeof(Uniform) == 432", HEADER)
 
     def test_warped_wave_spectrum_and_continuous_ggx_glints_replace_dot_grid(self):
         main = body(FS, "void main()")

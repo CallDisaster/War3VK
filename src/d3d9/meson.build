@@ -759,6 +759,10 @@ war3_water_flow_test = executable('war3_water_flow_test', 'war3/render/tests/war
   include_directories : [ dxvk_include_path ], install : false)
 test('war3_water_flow', war3_water_flow_test, timeout : 30)
 
+war3_water_mirror_test = executable('war3_water_mirror_test', 'war3/render/tests/war3_water_mirror_test.cpp',
+  include_directories : [ dxvk_include_path ], install : false)
+test('war3_water_mirror', war3_water_mirror_test, timeout : 30)
+
 if host_machine.cpu_family() == 'x86'
   geoset_rings_test = executable('war3_geoset_rings_test', 'war3/game/tests/war3_geoset_rings_test.cpp',
     include_directories : [dxvk_include_path], install : false)

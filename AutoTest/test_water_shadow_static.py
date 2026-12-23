@@ -115,7 +115,9 @@ class HostBuildBoundary(unittest.TestCase):
     def test_same_checked_caster_reaches_the_receiver_with_its_original_span(self):
         main = read(ROOT / "tools/render_host/dxvk_core/d3d9_host_main.cpp")
         self.assertIn("d9::scene::DecodeShadowCaster(data, bytes, annotatedCasters[index])", main)
-        self.assertIn("d9::scene::IsWaterSurfaceRecord(annotatedCasters[index])", main)
+        self.assertRegex(main, r"DecodeShadowCaster\(data, bytes, annotatedCasters\[index\]\)\) \{\s*casterMask \|= 1u << index;"
+                               r"\s*const auto& record = annotatedCasters\[index\];"
+                               r"\s*if \(inspectWater && d9::scene::IsWaterSurfaceRecord\(record\)\)")
         deliver = main.split("void deliverAnnotations(", 1)[1].split("void clearScene()", 1)[0]
         self.assertIn("caster=annotatedCasters[index];hasCaster=true;", deliver)
         self.assertIn("gpu->addShadowCaster(states[casterIndex],caster,hasAlpha?&alpha:nullptr", deliver)

@@ -151,6 +151,7 @@ const Field kFields[] = {
     F("Water.SurfaceShadow", water.surfaceShadow, 0, 1),
     F_BOOL("Water.Surface", water.surfaceEnabled),
     F("Water.Reflection", water.reflection, 0, 1),
+    F("Water.ModelReflection", water.modelReflection, 0, 1),
     F("Water.Specular", water.specular, 0, 2),
     F("Water.WaveScale", water.waveScale, 0, 2),
     F("Water.WaveSpeed", water.waveSpeed, 0, 3),

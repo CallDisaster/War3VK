@@ -21,6 +21,11 @@ public:
   bool enabled() const { return m_enabled; }
   bool referenceStyle() const { return m_settings.style == 0.0f; }
   bool drewThisFrame() const { return m_drewThisFrame; }
+  // The mirrored models (water_mirror.h): how much of them the water shows, 0
+  // for none, and the picture this scene's water reads. Without one it reads
+  // nothing.
+  float mirrorStrength() const { return m_enabled && !referenceStyle() ? m_settings.modelReflection : 0.0f; }
+  void setMirror(const Rc<dxvk::DxvkImageView>& picture, float height) { m_mirror = picture; m_mirrorHeight = height; }
   void resetTargets(const Rc<dxvk::DxvkContext>& ctx);
   // A refusal leaves the original geometry pending.
   Reason bind(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx,
@@ -40,6 +45,7 @@ private:
     float time = 0, waveScale = 0, forwardX = 0, forwardY = 0;
     dxvk::Vector4 camera, toSun, sunColor, ambient, lightControls;
     dxvk::Vector4 flow; // cos and sin of the turn, its offset (war3_water_flow.h)
+    dxvk::Vector4 mirror; // the models' strength, the picture's plane
   };
   static_assert(offsetof(Uniform, world) == 0 && offsetof(Uniform, invViewProj) == 64);
   static_assert(offsetof(Uniform, view) == 128 && offsetof(Uniform, viewProj) == 192);
@@ -48,7 +54,8 @@ private:
   static_assert(offsetof(Uniform, waveScale) == 308 && offsetof(Uniform, forwardX) == 312 && offsetof(Uniform, forwardY) == 316);
   static_assert(offsetof(Uniform, camera) == 320 && offsetof(Uniform, toSun) == 336);
   static_assert(offsetof(Uniform, sunColor) == 352 && offsetof(Uniform, ambient) == 368);
-  static_assert(offsetof(Uniform, lightControls) == 384 && offsetof(Uniform, flow) == 400 && sizeof(Uniform) == 416);
+  static_assert(offsetof(Uniform, lightControls) == 384 && offsetof(Uniform, flow) == 400);
+  static_assert(offsetof(Uniform, mirror) == 416 && sizeof(Uniform) == 432);
   Reason snapshot(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx,
                   const Rc<dxvk::DxvkImage>& color, const Rc<dxvk::DxvkImage>& depth);
   bool fillUniform(Uniform& data, const d9::FixedFunctionState& fixed, const D3DVIEWPORT9& vp,
@@ -56,9 +63,10 @@ private:
   void bindUniform(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx, const Uniform& data);
   warvk::diag::CasterSettingsView m_settingsView;
   dxvk::War3WaterSettings m_settings;
-  bool m_enabled = false, m_first = true, m_drewThisFrame = false;
+  bool m_enabled = false, m_first = true, m_firstTiming = true, m_drewThisFrame = false;
   Reason m_snapshotResult = Reason::Snapshot;
-  Rc<dxvk::DxvkImageView> m_color, m_depth;
+  Rc<dxvk::DxvkImageView> m_color, m_depth, m_mirror;
+  float m_mirrorHeight = 0;
   Rc<dxvk::DxvkShader> m_vs, m_fs, m_cinemaFs, m_spectralFs;
   uint64_t m_cinemaRevision=0;
   Rc<dxvk::DxvkBuffer> m_uniform;

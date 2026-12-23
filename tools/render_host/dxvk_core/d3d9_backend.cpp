@@ -6,6 +6,7 @@
 #include "before_ui_effects.h"
 #include "shadow_before_ui.h"
 #include "water_in_place.h"
+#include "water_mirror.h"
 #include "surface_materials.h"
 #include "nextgen/nextgen_runtime.h"
 #include "nextgen/game_sky.h"
@@ -591,6 +592,8 @@ struct D3D9Backend::Owner {
   // Created by the first caster draw or Lighting record.
   std::unique_ptr<ShadowBeforeUi> shadow;
   std::optional<WaterInPlace> water;
+  // The models the water reflects, kept from their draws to its first one.
+  std::shared_ptr<D3D9Backend::MirrorPass> mirror;
   // Created by the first draw that carries a map's surface material.
   std::unique_ptr<SurfaceMaterials> materials;
   // Counts every colour/depth pair: the executors' device epoch.
@@ -1318,6 +1321,7 @@ struct D3D9Backend::Owner {
       water->collectTiming(stats.gpuCompleted, stats.water);
       water.reset();
     }
+    mirror.reset();
     materials.reset();
     evidence.reset();
     unbindAuthorResources();
@@ -1710,6 +1714,7 @@ void D3D9Backend::reset(uint32_t width, uint32_t height, uint32_t interval, bool
     owner.unbindAuthorResources();
     owner.context->bindRenderTargets(DxvkRenderTargets{}, 0);
     if (owner.water) owner.water->resetTargets(owner.context);
+    resetMirror();
     if (owner.evidence)
       owner.evidence->dropRing();
     owner.colorSampleView = nullptr;
@@ -1808,6 +1813,9 @@ void D3D9Backend::uploadBuffer(uint32_t id, uint32_t offset, const uint8_t* byte
     require(offset <= slot.initializedPrefix, "DXVK D3D9 noncontiguous first buffer upload is unsupported");
     require(slot.dynamic || mode == d9::UploadMode::Ordered, "DXVK D3D9 dynamic Lock mode on a static buffer");
     canAdd(m_stats.uploadedBytes, count);
+    // The mirror reads what its draws read: before a write that replaces it.
+    if (!(slot.dynamic && mode == d9::UploadMode::NoOverwrite))
+      drawMirrorBefore(id);
     WaitAt at(m_stats, slot.dynamic ? WaitSite::BufferDynamic : WaitSite::BufferStaticBefore);
     if (slot.dynamic) {
       // NoOverwrite writes bytes no earlier draw reads. Discard in a stream
@@ -2207,6 +2215,34 @@ struct D3D9Backend::PreparedDraw {
   D3D9FFShaderKeyFS fixedPS;
 };
 
+// A model's draw with the connection state it was recorded under.
+struct D3D9Backend::MirrorPass : WaterMirror {
+  struct Draw {
+    DrawState state;
+    PreparedDraw prepared;
+    d9::FixedFunctionState fixed;
+    d9::EffectsState effects;
+    d9::SamplerState sampler;
+    std::array<d9::SamplerState,d9::AdditionalTextureStages> additional;
+  };
+  // A bound on the time a frame can spend here (a busy shore has about 100);
+  // the models drawn after it have no reflection.
+  static constexpr size_t MaxDraws = 512;
+  std::vector<Draw> draws;
+  float clipHeight = 0;
+  bool collecting = false, clipSet = false;
+
+  bool reads(uint32_t buffer) const {
+    for (const auto& draw : draws)
+      if (draw.state.vertexBuffer == buffer || draw.state.indexBuffer == buffer) return true;
+    return false;
+  }
+  void reset() {
+    draws.clear();
+    resetTargets();
+  }
+};
+
 D3D9Backend::PreparedDraw D3D9Backend::prepareDraw(const DrawState& state,const d9::FixedFunctionState* fixed, CasterIndexSpan* outputSpan) {
   Owner& owner = active();
   // Owner/thread/initialization errors are internal terminal failures, not
@@ -2503,6 +2539,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     if (state.gameSkybox) { owner.gameSky->skippedDraw(); return; }
     if (previous && previous->gameSkybox) previous=nullptr;
   }
+  const bool mirrored = winding == CameraWinding::Mirrored;
   const auto& vb = owner.at(owner.buffers, state.vertexBuffer);
   const auto* vs = state.vertexShader?&owner.at(owner.vertexShaders,state.vertexShader):nullptr;
   const auto* ps = state.pixelShader?&owner.at(owner.pixelShaders,state.pixelShader):nullptr;
@@ -2556,6 +2593,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
   for(uint32_t i=0;i<state.additionalTextures.size();++i)
     if(state.additionalTextures[i])textureMask|=1u<<(i+1);
   spec.set<SpecSamplerNull>(0xffffu^textureMask);
+  if(mirrored)spec.set<SpecClipPlaneCount>(1u); // nothing below the water
   if(!ps)UpdateFixedFunctionSpecialization(spec,prepared.fixedPS,
       fixed->render[d9::FFIndex(d9::FFRenderStates,D3DRS_SPECULARENABLE)]);
   if(spec.data!=owner.specialization.data) {
@@ -2585,7 +2623,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
   m_stats.redundantStateBindingsSkipped+=unsigned(!update.targets)+unsigned(!update.layout)
     +unsigned(!update.assembly)+unsigned(!update.raster)+unsigned(!update.multisample)
     +unsigned(!update.depth)+unsigned(!update.blend);
-  if(update.targets)owner.bindTargets();
+  if(update.targets&&!mirrored)owner.bindTargets();
   const auto bindGameShaders = [&] {
     owner.context->bindShader<VK_SHADER_STAGE_VERTEX_BIT>(vs?Rc<DxvkShader>(vs->object):owner.fixedVertexShader->GetShader());
     owner.context->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(ps?Rc<DxvkShader>(ps->object):owner.fixedPixelShader->GetShader());
@@ -2675,6 +2713,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     right=std::min<uint64_t>(right,owner.width);bottom=std::min<uint64_t>(bottom,owner.height);
     viewport.scissor={{int32_t(x),int32_t(y)},{uint32_t(right>x?right-x:0),uint32_t(bottom>y?bottom-y:0)}};
   }
+  if(mirrored)WaterMirror::scale(viewport);
   owner.context->setViewports(1, &viewport);
   if(m_stats.admissionProfile)
     m_stats.admissionBindNs+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-bindBegin).count());
@@ -2759,6 +2798,135 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
   if (materialDraw) owner.materials->endTiming(owner.commands);
 }
 
+void D3D9Backend::keepForMirror(const DrawState& state, const PreparedDraw& prepared,
+    const d9::FixedFunctionState& fixed, const CasterIndexSpan& span) {
+  Owner& owner = *m_owner;
+  if (!owner.mirror)
+    return;
+  auto& mirror = *owner.mirror;
+  if (!mirror.collecting || !mirror.plane.valid() || mirror.draws.size() >= MirrorPass::MaxDraws)
+    return;
+  if (state.hiddenGround || state.gameSkybox || state.vertexShader || state.pixelShader ||
+      prepared.fixedVS.Data.Contents.VertexHasPositionT || span.min > span.max || MaterialWater(owner, state, &fixed))
+    return;
+  // Where the model is, from the vertices it drew. Without a cached copy of
+  // them it is taken as seen: reading mapped GPU memory costs far more.
+  const auto& vb = owner.at(owner.buffers, state.vertexBuffer);
+  const auto* bytes = Owner::dynamicCopy(vb);
+  if (bytes) {
+    const auto& decl = owner.at(owner.declarations, state.declaration);
+    uint32_t offset = UINT32_MAX;
+    for (uint32_t i = 0; i < decl.count; ++i)
+      if (decl.elements[i].Usage == D3DDECLUSAGE_POSITION && decl.elements[i].Type == D3DDECLTYPE_FLOAT3)
+        offset = decl.elements[i].Offset;
+    if (offset == UINT32_MAX)
+      return;
+    std::array<float,3> low, high;
+    low.fill(INFINITY);
+    high.fill(-INFINITY);
+    const uint8_t* at = bytes + state.streamOffset + size_t(int64_t(state.baseVertexIndex) + span.min) * state.stride + offset;
+    for (uint32_t v = span.min; v <= span.max; ++v, at += state.stride) {
+      float p[3];
+      std::memcpy(p, at, sizeof(p));
+      for (int a = 0; a < 3; ++a) {
+        low[a] = std::min(low[a], p[a]);
+        high[a] = std::max(high[a], p[a]);
+      }
+    }
+    const auto& m = fixed.transforms[0].m;
+    std::array<float,3> worldLow, worldHigh;
+    for (int a = 0; a < 3; ++a) {
+      worldLow[a] = worldHigh[a] = m[3][a];
+      for (int r = 0; r < 3; ++r) {
+        const float x = low[r] * m[r][a], y = high[r] * m[r][a];
+        worldLow[a] += std::min(x, y);
+        worldHigh[a] += std::max(x, y);
+      }
+    }
+    // recordDraw has just cached transpose(inverse(view)) for this draw.
+    const Matrix4 cameraToWorld = transpose(owner.fixedTransforms.inverseView);
+    if (!mirror.plane.shows(worldLow, worldHigh, {cameraToWorld[3].x, cameraToWorld[3].y, cameraToWorld[3].z}))
+      return;
+  }
+  auto& draw = mirror.draws.emplace_back(MirrorPass::Draw{state, prepared, fixed, owner.effects, owner.samplerState,
+      owner.additionalSamplers});
+  WaterMirror::mirrorState(draw.prepared.raster, draw.prepared.blend);
+}
+
+void D3D9Backend::observeWaterTiles(const DrawState& state, const CasterIndexSpan& span) {
+  Owner& owner = *m_owner;
+  const auto& vb = owner.at(owner.buffers, state.vertexBuffer);
+  const auto* bytes = Owner::dynamicCopy(vb);
+  if (!owner.mirror || !owner.mirror->collecting || !bytes || span.min > span.max)
+    return;
+  // The game's water: world space, four corners a tile, position first
+  // (IsWaterDraw in war3_proxy_casters.cpp).
+  const uint8_t* at = bytes + state.streamOffset + size_t(int64_t(state.baseVertexIndex) + span.min) * state.stride;
+  for (uint32_t v = span.min; v + 3 <= span.max; v += 4, at += size_t(4) * state.stride)
+    owner.mirror->plane.add(at, state.stride);
+}
+
+bool D3D9Backend::drawMirror() {
+  Owner& owner = *m_owner;
+  if (!owner.mirror || owner.mirror->draws.empty())
+    return false;
+  auto& mirror = *owner.mirror;
+  // Taken first: a failure leaves no draw behind that names a dead resource.
+  std::vector<MirrorPass::Draw> draws;
+  draws.swap(mirror.draws);
+  const float height = mirror.plane.height();
+  owner.beginStream();
+  if (!mirror.clipSet || mirror.clipHeight != height) {
+    // Read only by draws whose clip plane count is not zero: the mirrored
+    // ones. A little under the water, so waves cannot open a gap at a hull.
+    D3D9ClipPlane planes[caps::MaxClipPlanes]{};
+    planes[0].coeff[2] = 1.0f;
+    planes[0].coeff[3] = 4.0f - height;
+    auto storage = owner.clipPlanes->allocateStorage();
+    std::memcpy(storage->mapPtr(), planes, sizeof(planes));
+    owner.context->invalidateBuffer(owner.clipPlanes, std::move(storage));
+    mirror.clipHeight = height;
+    mirror.clipSet = true;
+  }
+  if (!mirror.bindTargets(owner.device, owner.context, owner.width, owner.height))
+    return false;
+  owner.water->beginTiming(owner.device, owner.commands, owner.lastSerial + 1);
+  const auto effects = owner.effects;
+  const auto sampler = owner.samplerState;
+  const auto additional = owner.additionalSamplers;
+  const DrawState* previous = nullptr;
+  for (auto& draw : draws) {
+    owner.effects = draw.effects;
+    owner.samplerState = draw.sampler;
+    owner.additionalSamplers = draw.additional;
+    WaterMirror::mirrorView(draw.fixed.transforms[1], height);
+    recordDraw(draw.state, draw.prepared, 0, false, previous, &draw.fixed, false, CameraWinding::Mirrored);
+    previous = &draw.state;
+  }
+  owner.effects = effects;
+  owner.samplerState = sampler;
+  owner.additionalSamplers = additional;
+  owner.bindTargets();
+  owner.water->endTiming(owner.commands);
+  owner.water->setMirror(mirror.picture(), height);
+  owner.streamListDraws += uint32_t(draws.size());
+  ++m_stats.water.mirrorPasses;
+  m_stats.water.mirrorDraws += draws.size();
+  draws.clear();
+  mirror.draws.swap(draws); // the storage serves the next frame
+  return true;
+}
+
+void D3D9Backend::drawMirrorBefore(uint32_t bufferWrite) {
+  if (m_owner->mirror && m_owner->mirror->reads(bufferWrite))
+    drawMirror();
+}
+
+void D3D9Backend::resetMirror() {
+  if (m_owner->mirror)
+    m_owner->mirror->reset();
+}
+
 void D3D9Backend::draw(const DrawState& state, CasterIndexSpan* span) {
   drawBatch(&state, 1, span);
 }
@@ -2768,7 +2936,7 @@ void D3D9Backend::drawFixed(const DrawState& state,const d9::FixedFunctionState&
 }
 
 void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunctionState* fixed,uint32_t count,
-    CasterIndexSpan* spans, uint32_t waterMask) {
+    CasterIndexSpan* spans, uint32_t waterMask, uint32_t mirrorMask) {
   try {
     Owner& owner=active();
     const WaitAt at(m_stats,owner.streamMode?WaitSite::DrawStream:WaitSite::DrawFixed);
@@ -2802,8 +2970,16 @@ void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunction
         }
         owner.beginStream();
         // Each draw takes its own FF ring slices, so the whole batch shares one list.
-        for(uint32_t i=0;i<count;++i)
-          recordDraw(states[i],prepared[i],0,false,i?&states[i-1]:nullptr,&fixed[i],waterMask & (1u << i));
+        for(uint32_t i=0;i<count;++i) {
+          const DrawState* previous=i?&states[i-1]:nullptr;
+          // The models' mirror goes before the frame's first water draw, and
+          // leaves state of its own behind.
+          if((waterMask&(1u<<i))&&drawMirror())previous=nullptr;
+          recordDraw(states[i],prepared[i],0,false,previous,&fixed[i],waterMask & (1u << i));
+          if(!spans)continue;
+          if(waterMask&(1u<<i))observeWaterTiles(states[i],spans[i]);
+          else if(mirrorMask&(1u<<i))keepForMirror(states[i],prepared[i],fixed[i],spans[i]);
+        }
         owner.streamListDraws+=count;m_stats.streamDraws+=count;m_stats.streamFixedDraws+=count;
       } else for(uint32_t i=0;i<count;++i) {
         // The single coherent FF UBO is rewritten per draw: keep one GPU
@@ -3078,6 +3254,14 @@ void D3D9Backend::beginWaterScene(const fx::scene::ShadowPacket& shadow) {
   }
   if (!owner.water) owner.water.emplace();
   owner.water->beginScene(owner.device, owner.windowProcessId, m_stats.gpuCompleted, m_stats.water);
+  // The models' reflection: only where every draw goes into one stream list,
+  // and not with a cinema camera, which changes the view after the fact.
+  if (!owner.mirror) owner.mirror = std::make_shared<MirrorPass>();
+  owner.mirror->draws.clear();
+  owner.mirror->beginFrame();
+  owner.mirror->collecting = owner.streamMode && !owner.cinema && owner.water->mirrorStrength() > 0.0f;
+  if (owner.mirror->collecting) owner.mirror->plane.begin();
+  else owner.mirror->plane.clear();
   if (owner.materials) owner.materials->beginFrame(owner.device, m_stats.gpuCompleted);
 }
 
@@ -3103,6 +3287,7 @@ void D3D9Backend::endShadowFrame() {
     m_owner->cinema->afterUiBoundary=false;
   }
   if (m_owner && m_owner->water) m_owner->water->endFrame();
+  if (m_owner && m_owner->mirror) m_owner->mirror->draws.clear(); // no water came
   if (m_owner && m_owner->shadow)
     m_owner->shadow->endFrame();
 }
@@ -3598,6 +3783,7 @@ void D3D9Backend::destroy(ResourceType type, uint32_t id) {
     Owner& owner = active();
     require(m_stats.initialized, "DXVK D3D9 is not initialized");
     const WaitAt at(m_stats, WaitSite::Destroy);
+    if (owner.mirror) owner.mirror->draws.clear(); // it may name this resource
     owner.settle(m_stats);
     owner.waitPresentRetired(m_stats);
     // Remove context-held references as well as the author's typed slot. The

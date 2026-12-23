@@ -2039,6 +2039,8 @@ void War3Imgui::drawDebugWindow() {
                              "%.2f", ImGuiSliderFlags_AlwaysClamp);
           ImGui::SliderFloat("水面反射##water", &settings.water.reflection, 0.0f, 1.0f,
                              "%.2f", ImGuiSliderFlags_AlwaysClamp);
+          ImGui::SliderFloat("模型倒影##water", &settings.water.modelReflection, 0.0f, 1.0f,
+                             "%.2f", ImGuiSliderFlags_AlwaysClamp);
           ImGui::SliderFloat("阳光闪烁##water", &settings.water.specular, 0.0f, 2.0f,
                              "%.2f", ImGuiSliderFlags_AlwaysClamp);
           ImGui::SliderFloat("波纹起伏##water", &settings.water.waveScale, 0.0f, 2.0f,

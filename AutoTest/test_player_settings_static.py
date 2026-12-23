@@ -148,6 +148,7 @@ class PanelRecording(unittest.TestCase):
         self.assertEqual(water.count('&settings.water.clarity'), 1)
         settings = function_body(source('src/d3d9/d3d9_war3_settings.h'), 'struct War3WaterSettings')
         for label, key, member, hi, default in (('水面反射', 'Reflection', 'reflection', 1, '0.6'),
+                                                ('模型倒影', 'ModelReflection', 'modelReflection', 1, '0.5'),
                                                 ('阳光闪烁', 'Specular', 'specular', 2, '1.0'),
                                                 ('水底焦散', 'Caustics', 'caustics', 2, '1.0')):
             with self.subTest(key=key):

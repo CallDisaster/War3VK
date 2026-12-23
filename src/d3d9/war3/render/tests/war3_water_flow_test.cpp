@@ -52,7 +52,7 @@ bool flow() {
 struct Water {
   float shadowFadeStart = 24, shadowFadeEnd = 72, surfaceShadow = 0.3f;
   bool surfaceEnabled = true;
-  float reflection = 0.6f, specular = 1, waveScale = 1, waveSpeed = 1, flowDirection = 15, clarity = 0.5f;
+  float reflection = 0.6f, modelReflection = 0.5f, specular = 1, waveScale = 1, waveSpeed = 1, flowDirection = 15, clarity = 0.5f;
   int inPlace = 2;
   float style = 1, depthColor = 1, foam = 1, refraction = 1, caustics = 1;
 };
@@ -75,6 +75,20 @@ bool words() {
     w[15] = FloatWord(bad);
     DecodeWater(d, w);
     CHECK(d.flowDirection == 15.0f);
+  }
+  // The mirrored models: off is a setting, not a missing word.
+  s.modelReflection = 0.0f;
+  w = EncodeWater(s);
+  DecodeWater(d, w);
+  CHECK(d.modelReflection == 0.0f && d.flowDirection == 271.5f);
+  w[0] &= ~WaterModelsPresent; // a d3d9.dll before the mirror wrote 0 here
+  DecodeWater(d, w);
+  CHECK(d.modelReflection == 0.5f && d.flowDirection == 271.5f);
+  w = EncodeWater(s);
+  for (float bad : {-0.1f, 1.5f, std::numeric_limits<float>::quiet_NaN()}) {
+    w[16] = FloatWord(bad);
+    DecodeWater(d, w);
+    CHECK(d.modelReflection == 0.5f);
   }
   return true;
 }

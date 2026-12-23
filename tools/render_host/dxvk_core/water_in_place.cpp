@@ -10,7 +10,7 @@
 namespace warvk::host::dxvkcore {
 using namespace dxvk;
 namespace {
-constexpr uint32_t UniformSlot = 32, ColorSlot = 33, DepthSlot = 34;
+constexpr uint32_t UniformSlot = 32, ColorSlot = 33, DepthSlot = 34, MirrorSlot = 38;
 constexpr auto WaterStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
 // Both variants execute the stock shader body. Inherit its descriptor arrays,
@@ -28,7 +28,7 @@ private:
 
 Rc<DxvkShader> createWaterShader(const Rc<DxvkDevice>& device,const Rc<DxvkShader>& stock,
                           const uint32_t* code,size_t words,bool pixel,bool cinematic) {
-  std::array<DxvkBindingInfo, 6> bindings{};
+  std::array<DxvkBindingInfo, 7> bindings{};
   auto& uniform = bindings[0];
   uniform.binding = uniform.resourceIndex = UniformSlot;
   uniform.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -49,6 +49,11 @@ Rc<DxvkShader> createWaterShader(const Rc<DxvkDevice>& device,const Rc<DxvkShade
   }
   info.bindings = bindings.data();
   info.bindingCount = cinematic ? 6u : pixel ? 3u : 1u;
+  if (pixel) {
+    bindings[info.bindingCount] = bindings[1];
+    bindings[info.bindingCount].binding = bindings[info.bindingCount].resourceIndex = MirrorSlot;
+    ++info.bindingCount;
+  }
   info.flatShadingInputs = stock->getShaderMetadata().flatShadingInputs;
   info.debugName = pixel ? "War3 in-place water FS" : "War3 in-place water VS";
   Rc<DxvkShader> shader = new WaterShader(stock, info, SpirvCodeBuffer(words, code));
@@ -90,6 +95,8 @@ void WaterInPlace::beginScene(const Rc<DxvkDevice>& device, DWORD gamePid, uint6
   m_sampling = false;
   collectTiming(completed, stats);
   m_first = true;
+  m_firstTiming = true;
+  m_mirror = nullptr;
   m_settingsView.open(gamePid);
   diag::DecodeWater(m_settings, m_settingsView.readWater());
   auto now = std::chrono::steady_clock::now();
@@ -102,8 +109,10 @@ void WaterInPlace::beginScene(const Rc<DxvkDevice>& device, DWORD gamePid, uint6
 void WaterInPlace::resetTargets(const Rc<DxvkContext>& ctx) {
   ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, ColorSlot, nullptr);
   ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, DepthSlot, nullptr);
+  ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, MirrorSlot, nullptr);
   m_color = nullptr;
   m_depth = nullptr;
+  m_mirror = nullptr;
   // A resize in the middle of a scene cannot recapture its pre-water pixels.
   m_snapshotResult = Reason::Snapshot;
   m_first = false;
@@ -214,6 +223,7 @@ bool WaterInPlace::fillUniform(Uniform& u, const d9::FixedFunctionState& fixed, 
     }
   }
   u.lightControls = Vector4(m_settings.reflection, m_settings.specular, m_settings.caustics, 0);
+  u.mirror = Vector4(m_mirror ? m_settings.modelReflection : 0.0f, m_mirrorHeight, 0, 0);
   return true;
 }
 
@@ -285,6 +295,7 @@ WaterInPlace::Reason WaterInPlace::bind(const Rc<DxvkDevice>& device, const Rc<D
     bindUniform(device, ctx, data);
     ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, ColorSlot, Rc<DxvkImageView>(m_color));
     ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, DepthSlot, Rc<DxvkImageView>(m_depth));
+    ctx->bindResourceImageView(VK_SHADER_STAGE_FRAGMENT_BIT, MirrorSlot, Rc<DxvkImageView>(m_mirror));
     ctx->bindShader<VK_SHADER_STAGE_VERTEX_BIT>(Rc<DxvkShader>(m_vs));
     ctx->bindShader<VK_SHADER_STAGE_FRAGMENT_BIT>(Rc<DxvkShader>(physical ? (cinema->look.spectral ? m_spectralFs : m_cinemaFs) : m_fs));
   } catch (...) { return Reason::Resources; }
@@ -314,7 +325,8 @@ WaterInPlace::Timestamps::~Timestamps() {
 
 void WaterInPlace::beginTiming(const Rc<DxvkDevice>& device, const Rc<DxvkCommandList>& list, uint64_t submission) {
   try {
-    if (m_first) {
+    if (m_firstTiming) {
+      m_firstTiming = false;
       if (!m_clockChecked) {
         m_clockChecked = true;
         uint32_t count = 0;

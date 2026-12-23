@@ -273,7 +273,7 @@ render_host_d3d9 = executable('warvk-d3d9-host-dev',
   files('../../../src/d3d9/d3d9_war3_volumetric_light.cpp',
         '../../../src/d3d9/war3/render/war3_volumetric_shader_work_admission.cpp'),
   # The water surface pass: it reads the shadow pass's water images.
-  files('../../../src/d3d9/d3d9_war3_water.cpp', 'water_in_place.cpp'),
+  files('../../../src/d3d9/d3d9_war3_water.cpp', 'water_in_place.cpp', 'water_mirror.cpp'),
   # The map's surface materials (src/d3d9/war3/effects/war3_surface_materials.h).
   files('surface_materials.cpp'),
   files('../../../src/d3d9/d3d9_fixed_function.cpp','d3d9_host_main.cpp', 'd3d9_backend.cpp', 'd3d9_factory.cpp', 'host_surface_target.cpp', '../protocol.cpp',

@@ -200,6 +200,8 @@ public:
     std::array<uint64_t, size_t(WaterFallback::Count)> fallbacks{};
     uint64_t gpuSamples = 0;
     double gpuTotalUs = 0, gpuMaxUs = 0;
+    // The models drawn once more, mirrored at the water (water_mirror.h).
+    uint64_t mirrorPasses = 0, mirrorDraws = 0;
   };
   struct Stats {
     // Development-only, opt-in CPU wall time. Samples delimit EVENT Issue
@@ -374,7 +376,7 @@ public:
   // stream profile records the whole batch into its open list; other profiles
   // keep the original per-draw settle/submit because their FF UBO is single.
   void drawFixedBatch(const DrawState* states,const d9::FixedFunctionState* fixed,uint32_t count,
-                      CasterIndexSpan* spans = nullptr, uint32_t waterMask = 0);
+                      CasterIndexSpan* spans = nullptr, uint32_t waterMask = 0, uint32_t mirrorMask = 0);
   // Validate the entire bounded batch before touching GPU state. Each draw's
   // constants occupy a distinct aligned slice until the original DXVK GPU and
   // resource-use retirement completes. One batch produces one submission.
@@ -448,14 +450,24 @@ public:
 private:
   struct Owner;
   struct PreparedDraw;
+  struct MirrorPass;
   void observeDraw(const DrawState& state,const PreparedDraw& prepared,const d9::FixedFunctionState* fixed,bool first);
   PreparedDraw prepareDraw(const DrawState& state,const d9::FixedFunctionState* fixed, CasterIndexSpan* outputSpan);
   void recordCinematicDraw(const DrawState& state,const PreparedDraw& prepared,uint32_t slot,bool batched,
     const DrawState* previous,const d9::FixedFunctionState* fixed,bool waterDraw);
-  enum class CameraWinding { Inherit, Original, Reversed };
+  // Mirrored: into the water's picture of the models (drawMirror).
+  enum class CameraWinding { Inherit, Original, Reversed, Mirrored };
   void recordDraw(const DrawState& state, const PreparedDraw& prepared,
     uint32_t constantSlot, bool batched, const DrawState* previous,const d9::FixedFunctionState* fixed=nullptr,
     bool waterDraw = false, CameraWinding winding = CameraWinding::Inherit);
+  // The models above the water wait here for the frame's first water draw,
+  // or for the write that ends the life of the vertices they were drawn from.
+  void keepForMirror(const DrawState& state, const PreparedDraw& prepared, const d9::FixedFunctionState& fixed,
+    const CasterIndexSpan& span);
+  void observeWaterTiles(const DrawState& state, const CasterIndexSpan& span);
+  bool drawMirror(); // false: nothing waited
+  void drawMirrorBefore(uint32_t bufferWrite);
+  void resetMirror();
   enum class Admission { Work, WindowFaultCleanup };
   Owner& active(Admission admission = Admission::Work);
   void quarantine() noexcept;

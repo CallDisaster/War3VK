@@ -418,10 +418,11 @@ struct Session {
     const auto n = [&](R reason) { return w.fallbacks[size_t(reason)]; };
     out.add("D3D9 in-place water: draws=%llu snapshots=%llu skippedOldPasses=%llu "
       "fallbacks={msaa:%llu,format:%llu,snapshot:%llu,drawState:%llu,projection:%llu,resources:%llu,pipeline:%llu} "
-      "gpu=%s gpuSamples=%llu gpuMeanUs=%.2f gpuMaxUs=%.2f\n",
+      "gpu=%s gpuSamples=%llu gpuMeanUs=%.2f gpuMaxUs=%.2f mirrorPasses=%llu mirrorDraws=%llu\n",
       w.draws, w.snapshots, w.skippedOldPasses, n(R::Msaa), n(R::Format), n(R::Snapshot), n(R::DrawState),
       n(R::Projection), n(R::Resources), n(R::Pipeline), w.gpuSamples ? "sampled" : "unavailable",
-      w.gpuSamples, w.gpuSamples ? w.gpuTotalUs / double(w.gpuSamples) : 0.0, w.gpuMaxUs);
+      w.gpuSamples, w.gpuSamples ? w.gpuTotalUs / double(w.gpuSamples) : 0.0, w.gpuMaxUs,
+      w.mirrorPasses, w.mirrorDraws);
   }
   bool fixedDelta=false;
   uint64_t deltaMessages=0,deltaRecords=0,deltaRejected=0,deltaVerified=0;
@@ -731,7 +732,7 @@ struct Session {
   std::array<d9::scene::ShadowCaster, GPU::MaxDrawBatch> annotatedCasters{};
   uint32_t casterMask = 0, gameSkyMask = 0, materialMask = 0, hiddenGroundMask = 0;
   std::array<uint64_t, GPU::MaxDrawBatch> materialTags{};
-  bool inspectAnnotations(uint32_t& waterMask) {
+  bool inspectAnnotations(uint32_t& waterMask, uint32_t& mirrorMask) {
     static_assert(GPU::MaxDrawBatch <= 32 && GPU::MaxFixedDrawBatch <= GPU::MaxDrawBatch);
     casterMask = 0;
     bool bound=true;
@@ -754,8 +755,13 @@ struct Session {
       if ((inspectWater || actorOnly) && schema == uint32_t(d9::AnnotationSchema::ShadowCaster) &&
           d9::scene::DecodeShadowCaster(data, bytes, annotatedCasters[index])) {
         casterMask |= 1u << index;
-        if (inspectWater && d9::scene::IsWaterSurfaceRecord(annotatedCasters[index]))
+        const auto& record = annotatedCasters[index];
+        if (inspectWater && d9::scene::IsWaterSurfaceRecord(record))
           waterMask |= 1u << index;
+        // Everything that stands or flies over the ground: the water's mirror.
+        else if (inspectWater && d9::scene::ClassifyCaster(record.category, record.stage, record.objectKind,
+                     (record.flags & d9::scene::ShadowCasterFlag::UnitIdentityProven) != 0) != d9::scene::CasterClass::Terrain)
+          mirrorMask |= 1u << index;
       }
     });
     return bound;
@@ -880,12 +886,12 @@ struct Session {
     if(content.index.active()&&h.op!=d9::Op::ContentUpload){content.drop();return D3DERR_INVALIDCALL;}
     // A draw is refused whole when one of its records names content that is
     // not there: the executor never sees a dangling reference.
-    uint32_t waterMask = 0;
+    uint32_t waterMask = 0, mirrorMask = 0;
     gameSkyMask = 0;
     casterMask = 0;
     materialMask = 0;
     hiddenGroundMask = 0;
-    if(annotated&&!inspectAnnotations(waterMask)){++content.refusedRefs;return D3DERR_INVALIDCALL;}
+    if(annotated&&!inspectAnnotations(waterMask, mirrorMask)){++content.refusedRefs;return D3DERR_INVALIDCALL;}
     // Keep the actual dispatcher safe for direct CPU tests as well as decoded
     // wire packets. No malformed identity or payload reaches a backend call.
     if(!d9::ValidOp(uint32_t(h.op))||h.payloadBytes>d9::MaxPayload
@@ -1163,7 +1169,7 @@ struct Session {
           ||(bigTex.ff=&fixed,!resolveDraw(command,state,true)))return D3DERR_INVALIDCALL;
         ++backendCalls;
         try {
-          if (waterMask) gpu->drawFixedBatch(&state,&fixed,1,casterSpans.data(),waterMask);
+          if (waterMask | mirrorMask) gpu->drawFixedBatch(&state,&fixed,1,casterSpans.data(),waterMask,mirrorMask);
           else gpu->drawFixed(state,fixed,annotated?casterSpans.data():nullptr);
         }
         catch(const GPU::ProfileRejected&) {return D3DERR_INVALIDCALL;}
@@ -1236,7 +1242,7 @@ struct Session {
         if(admissionProfile)admission.batchDecodeNs+=ElapsedNs(decodeBegin);
         ++backendCalls;
         try {
-          if (waterMask) gpu->drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count,casterSpans.data(),waterMask);
+          if (waterMask | mirrorMask) gpu->drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count,casterSpans.data(),waterMask,mirrorMask);
           else gpu->drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count,annotated?casterSpans.data():nullptr);
         }
         catch(const GPU::ProfileRejected&) { return D3DERR_INVALIDCALL; }

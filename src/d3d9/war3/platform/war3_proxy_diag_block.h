@@ -223,13 +223,16 @@ inline void DecodeSunStyle(Style& s, const SunStyleWords& w) {
 // reflection, the glint, the ripples' size and speed and the clarity, as
 // float bits.
 constexpr unsigned LegacyWaterWords = 1 + 8;
-constexpr unsigned WaterTailSettings = 7;
+constexpr unsigned WaterTailSettings = 8;
 constexpr unsigned WaterTailWords = 8;
 constexpr unsigned WaterWordCount = LegacyWaterWords + WaterTailWords;
 constexpr uint32_t InPlaceWaterWordsPresent = 0x40000000u;
 // w[15], the flow's direction. Before it that word was a written 0, which is
 // a direction too (east).
 constexpr uint32_t WaterFlowPresent = 0x20000000u;
+// w[16], how much of the models above it the water mirrors; before it a
+// written 0, which would switch them off.
+constexpr uint32_t WaterModelsPresent = 0x10000000u;
 using WaterWords = std::array<uint32_t, WaterWordCount>;
 static_assert(sizeof(Block::water) == (LegacyWaterWords + 1) * 4, "the version 4 water sequence stays put");
 static_assert(sizeof(Block::waterInPlace) == (WaterWordCount - LegacyWaterWords) * 4);
@@ -237,7 +240,8 @@ static_assert(sizeof(Block::waterInPlace) == (WaterWordCount - LegacyWaterWords)
 template<class Water>
 inline WaterWords EncodeWater(const Water& s) {
   WaterWords w{};
-  w[0] = 0x80000000u | InPlaceWaterWordsPresent | WaterFlowPresent | (s.surfaceEnabled ? 1u : 0u);
+  w[0] = 0x80000000u | InPlaceWaterWordsPresent | WaterFlowPresent | WaterModelsPresent |
+         (s.surfaceEnabled ? 1u : 0u);
   w[1] = FloatWord(s.shadowFadeStart);
   w[2] = FloatWord(s.shadowFadeEnd);
   w[3] = FloatWord(s.surfaceShadow);
@@ -253,6 +257,7 @@ inline WaterWords EncodeWater(const Water& s) {
   w[13] = FloatWord(s.refraction);
   w[14] = FloatWord(s.caustics);
   w[15] = FloatWord(s.flowDirection);
+  w[16] = FloatWord(s.modelReflection);
   return w;
 }
 
@@ -285,6 +290,8 @@ inline void DecodeWater(Water& s, const WaterWords& w) {
     s.caustics = value(w[14], 0.0f, 2.0f, s.caustics);
     if (w[0] & WaterFlowPresent)
       s.flowDirection = value(w[15], 0.0f, 360.0f, s.flowDirection);
+    if (w[0] & WaterModelsPresent)
+      s.modelReflection = value(w[16], 0.0f, 1.0f, s.modelReflection);
   }
 }
 
