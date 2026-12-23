@@ -12,6 +12,7 @@ layout(set = 1, binding = 4, scalar, row_major) uniform WaterUniform {
   mat4 invViewProj, viewProj;
   vec4 viewport, viewportZ, depthContract;
   vec4 camera, sunDir, sunColor, ambient;
+  vec4 flow; // turn of the waves (cos, sin) and their offset
 } u;
 
 layout(push_constant, scalar) uniform WaterPush {
@@ -61,12 +62,15 @@ vec3 rippleNormal(vec2 xy, float footprint) {
   // Crossed wave trains with unrelated world wavelengths and a common,
   // seamless time wrap. Attenuate subpixel slopes at distant grazing angles.
   float phase = pc.waveTime * (6.28318530718 / 256.0);
+  // In the frame turned to the player's direction (war3_water_flow.h).
+  xy = vec2(dot(xy, u.flow.xy), dot(xy, vec2(-u.flow.y, u.flow.x))) + u.flow.zw;
   vec4 angles = vec4(dot(xy, vec2(0.034, 0.013)), dot(xy, vec2(-0.015, 0.049)),
                      dot(xy, vec2(0.068, -0.037)), dot(xy, vec2(0.043, 0.117)));
   vec4 slopes = cos(angles + phase * vec4(31.0, -43.0, 59.0, -71.0));
   slopes *= 1.0 - smoothstep(vec4(0.45), vec4(1.8), footprint * vec4(0.036, 0.051, 0.077, 0.125));
   vec2 grad = slopes.x * vec2(0.076, 0.029) + slopes.y * vec2(-0.020, 0.064)
             + slopes.z * vec2(0.037, -0.020) + slopes.w * vec2(0.010, 0.028);
+  grad = vec2(dot(grad, vec2(u.flow.x, -u.flow.y)), dot(grad, u.flow.yx));
   return unitVector(vec3(-grad * pc.waveScale, 1.0), vec3(0, 0, 1));
 }
 

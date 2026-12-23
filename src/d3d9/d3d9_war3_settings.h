@@ -543,7 +543,10 @@ struct War3WaterSettings {
   float reflection = 0.6f;  // 0..1
   float specular = 1.0f;    // 0..2, the sun's glint
   float waveScale = 1.0f;   // 0..2, how much the ripples bend the surface
-  float waveSpeed = 1.0f;   // 0..3
+  float waveSpeed = 1.0f;   // 0..3, how fast the water flows
+  // Where it flows, degrees on the ground: +X (east) 0, +Y (north) 90. The
+  // default is the way the shader's first swell runs (war3_water_flow.h).
+  float flowDirection = 15.0f; // 0..360
   float clarity = 0.5f;     // 0..1, how far into the water one sees
   // At the game's water draw in the render host. Auto uses the Vulkan adapter.
   int inPlace = 2;          // 0 off, 1 on, 2 discrete GPUs only

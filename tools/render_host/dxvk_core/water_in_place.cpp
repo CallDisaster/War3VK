@@ -144,7 +144,7 @@ WaterInPlace::Reason WaterInPlace::snapshot(const Rc<DxvkDevice>& device, const 
 }
 
 bool WaterInPlace::fillUniform(Uniform& u, const d9::FixedFunctionState& fixed, const D3DVIEWPORT9& vp,
-                               const Matrix4& stockInverseView) const {
+                               const Matrix4& stockInverseView) {
   u.world = Matrix4(fixed.transforms[0].m);
   u.view = Matrix4(fixed.transforms[1].m);
   const auto& p = fixed.transforms[2];
@@ -167,6 +167,7 @@ bool WaterInPlace::fillUniform(Uniform& u, const d9::FixedFunctionState& fixed, 
   u.controls = Vector4(m_settings.style, m_settings.depthColor, m_settings.foam, m_settings.refraction);
   u.time = float(m_waveTime);
   u.waveScale = m_settings.waveScale;
+  u.flow = Vector4(1, 0, 0, 0);
   if (referenceStyle()) return true;
 
   // The fixed vertex shader already cached transpose(inverse(view)) for this
@@ -189,6 +190,12 @@ bool WaterInPlace::fillUniform(Uniform& u, const d9::FixedFunctionState& fixed, 
   if (!std::isfinite(bearing.x) || !std::isfinite(bearing.y)) return false;
   u.forwardX = bearing.x;
   u.forwardY = bearing.y;
+  // The ground in the middle of the view (water lies near height 0; at a
+  // level or rising view, the ground below the camera).
+  const auto& eye = cameraToWorld[3];
+  const float reach = forward.z < -0.1f && eye.z > 0.0f ? eye.z / -forward.z : 0.0f;
+  const auto flow = m_flow.turn(m_settings.flowDirection, eye.x + forward.x * reach, eye.y + forward.y * reach);
+  u.flow = Vector4(flow.cosine, flow.sine, flow.x, flow.y);
   u.ambient = FixedColor(fixed.render[d9::FFIndex(d9::FFRenderStates, D3DRS_AMBIENT)]);
   if (fixed.lightCount && fixed.lights[0].Type == D3DLIGHT_DIRECTIONAL) {
     const auto& la = fixed.lights[0].Ambient;

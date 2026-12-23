@@ -256,13 +256,18 @@ class InPlaceWater(unittest.TestCase):
         for i, field in enumerate(fields, 9):
             self.assertRegex(body(DIAG, "inline WaterWords EncodeWater("), rf"w\[{i}\] = \w+\(s\.{field}\);")
             self.assertRegex(body(codec, "if (w[0] & InPlaceWaterWordsPresent)"), rf"s\.{field} = .*?w\[{i}\]")
-        self.assertIn("constexpr unsigned WaterTailSettings = 6;", DIAG)
+        self.assertIn("constexpr unsigned WaterTailSettings = 7;", DIAG)
         self.assertIn("constexpr unsigned WaterTailWords = 8;", DIAG)
         self.assertRegex(write, r"i < waterTailWords; \+\+i\)\s*tail\[i\] = i < WaterTailSettings \? LONG\(words\[LegacyWaterWords \+ i\]\) : 0;")
         self.assertLess(read.index("next[14] = 0x7fc00000u"), read.index("i < std::min(waterTailWords, WaterTailSettings)"))
         self.assertIn("s.caustics = value(w[14], 0.0f, 2.0f, s.caustics)", codec)
         self.assertIn("std::isfinite(v) && v >= lo && v <= hi ? v : fallback", codec)
-        self.assertNotRegex(codec, r"w\[(15|16)\]")
+        # The flow's direction: a word earlier producers wrote as 0, so its own bit says it is there.
+        self.assertIn("constexpr uint32_t WaterFlowPresent = 0x20000000u;", DIAG)
+        self.assertIn("InPlaceWaterWordsPresent | WaterFlowPresent |", body(DIAG, "inline WaterWords EncodeWater("))
+        self.assertIn("w[15] = FloatWord(s.flowDirection);", body(DIAG, "inline WaterWords EncodeWater("))
+        self.assertRegex(codec, r"if \(w\[0\] & WaterFlowPresent\)\s*s\.flowDirection = value\(w\[15\], 0\.0f, 360\.0f, s\.flowDirection\);")
+        self.assertNotRegex(codec, r"w\[16\]")
 
     def test_draw_light_camera_and_optics_reach_the_fragment(self):
         fill = body(WATER, "bool WaterInPlace::fillUniform(")
@@ -283,13 +288,13 @@ class InPlaceWater(unittest.TestCase):
         layout = body(FS, "uniform WaterFragment")
         names = re.findall(r"\b(?:mat4|vec[24])\s+([^;]+);", layout)
         self.assertEqual(", ".join(names).replace(" ", "").split(","),
-                         "world invViewProj view viewProj viewport depthRange controls waves forwardXY camera toSun sunColor ambient lightControls".split())
+                         "world invViewProj view viewProj viewport depthRange controls waves forwardXY camera toSun sunColor ambient lightControls flow".split())
         for name, offset in (("world", 0), ("invViewProj", 64), ("view", 128), ("viewProj", 192),
                              ("viewport", 256), ("depthRange", 272), ("controls", 288), ("time", 304),
                              ("forwardX", 312), ("camera", 320), ("toSun", 336), ("sunColor", 352),
-                             ("ambient", 368), ("lightControls", 384)):
+                             ("ambient", 368), ("lightControls", 384), ("flow", 400)):
             self.assertIn(f"offsetof(Uniform, {name}) == {offset}", HEADER)
-        self.assertIn("sizeof(Uniform) == 400", HEADER)
+        self.assertIn("sizeof(Uniform) == 416", HEADER)
 
     def test_warped_wave_spectrum_and_continuous_ggx_glints_replace_dot_grid(self):
         main = body(FS, "void main()")
@@ -315,7 +320,15 @@ class InPlaceWater(unittest.TestCase):
         self.assertEqual(grad.count("1664525u"), 6)
         self.assertIn("inversesqrt(max(gx * gx + gy * gy, 1e-4))", grad)
         # Unexplored water (black mask) skips the wave field and the caustics.
-        self.assertIn("evaluateWaves(waterPosition.xy, phase, footprint, fogMask > 0.0, glinting)", main)
+        # Every moving part is evaluated in the frame turned to the player's
+        # direction, and the slopes come back out of it.
+        self.assertIn("evaluateWaves(toFlow(waterPosition.xy), phase, footprint, fogMask > 0.0, glinting)", main)
+        for field in ("macroSlope", "detailSlope", "microCap"):
+            self.assertIn(f"wf.{field} = fromFlow(wf.{field});", main)
+        for moving in ("vec2 p = toFlow(bottomWorld.xy + slope", "vec2 xy = toFlow(waterPosition.xy);",
+                       "waterNoise(toFlow(waterPosition.xy) * (1.0 / 136.0)"):
+            self.assertIn(moving, FS)
+        self.assertEqual(FS.count("waterPosition.xy"), 5)  # the two derivatives and the three turned uses
         # The capillary layers feed only the sparkle: skipped where no glint is drawn.
         self.assertIn("bool glinting = water.lightControls.y > 0.0 && fogGlint > 0.0 && "
                       "any(greaterThan(directLight, vec3(0)));", main)

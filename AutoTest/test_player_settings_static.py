@@ -65,6 +65,13 @@ def sun_dial_writes():
     return found
 
 
+def water_dial_writes():
+    # The water dial edits the water settings it is handed as `water`.
+    dial = re.sub(r'"(?:\\.|[^"\\])*"', '""', function_body(PANEL, 'void DrawWaterDial(War3WaterSettings& water)'))
+    return {'water.' + member for member in
+            re.findall(r'(?<![A-Za-z0-9_.])water\.([A-Za-z_]\w*)\s*[-+*/]?=[^=]', dial)}
+
+
 def panel_members():
     # Drop string literals (labels mention settings.ini), then join member
     # chains that the formatter split across lines.
@@ -75,6 +82,8 @@ def panel_members():
         found.add(match.group(1).rstrip('.'))
     if 'DrawSunDial(settings);' in block:
         found |= sun_dial_writes()
+    if 'DrawWaterDial(settings.water);' in block:
+        found = found - {'water'} | water_dial_writes()
     return found
 
 
@@ -188,6 +197,22 @@ class PanelRecording(unittest.TestCase):
         self.assertEqual([int(i) for _, i in uses], list(range(6)))
         self.assertEqual(len({name for name, _ in uses}), 6)
         self.assertIn('static constexpr size_t KeyCount = 6;', source('src/d3d9/d3d9_war3_settings.h'))
+
+    def test_water_dial_sets_the_direction_and_the_speed(self):
+        # Inside the diff that saves the panel's changes, instead of the old speed slider.
+        water = function_body(settings_block(), 'if (ImGui::TreeNode("水面##panel"))')
+        self.assertIn('DrawWaterDial(settings.water);', water)
+        self.assertNotIn('settings.water.waveSpeed', water)
+        self.assertEqual(water_dial_writes(), {'water.flowDirection', 'water.waveSpeed'})
+        self.assertIn('F("Water.WaveSpeed", water.waveSpeed, 0, 3)', MODULE)
+        self.assertIn('F("Water.FlowDirection", water.flowDirection, 0, 360)', MODULE)
+        self.assertIn('constexpr float kWaterMaxSpeed = 3.0f;', PANEL)
+        # From the centre to the handle: up is north (90), right is east (0); farther out is faster.
+        dial = function_body(PANEL, 'void DrawWaterDial(War3WaterSettings& water)')
+        self.assertIn('water.waveSpeed = out * kWaterMaxSpeed;', dial)
+        self.assertIn('water.flowDirection = WrapDegrees(std::atan2(-m.y, m.x) * (180.0f / kDialPi));', dial)
+        for name, degrees in (('向上', 90), ('向下', 270), ('向左', 180), ('向右', 0)):
+            self.assertIn(f'{{ "{name}", {degrees}.0f }}', dial)
 
     def test_debug_controls_stay_unsaved(self):
         for member in NOT_SAVED:

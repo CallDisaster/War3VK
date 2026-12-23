@@ -154,6 +154,7 @@ const Field kFields[] = {
     F("Water.Specular", water.specular, 0, 2),
     F("Water.WaveScale", water.waveScale, 0, 2),
     F("Water.WaveSpeed", water.waveSpeed, 0, 3),
+    F("Water.FlowDirection", water.flowDirection, 0, 360),
     F("Water.Clarity", water.clarity, 0, 1),
     F("Water.InPlace", water.inPlace, 0, 2),
     F("Water.Style", water.style, 0, 1),

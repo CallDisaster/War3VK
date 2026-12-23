@@ -16,9 +16,9 @@ namespace {
 struct WaterUniform {
   Matrix4 invViewProj, viewProj;
   Vector4 viewport, viewportZ, depthContract;
-  Vector4 camera, sunDir, sunColor, ambient;
+  Vector4 camera, sunDir, sunColor, ambient, flow;
 };
-static_assert(sizeof(WaterUniform) == 240);
+static_assert(sizeof(WaterUniform) == 256);
 static_assert(offsetof(WaterUniform, camera) == 176);
 
 struct WaterPush {
@@ -153,7 +153,7 @@ void War3WaterSurfacePass::Run(const Rc<DxvkCommandList>& ctx, const War3Pipelin
   if (!std::isfinite(det) || std::abs(det) < 1.0e-8f)
     return;
   WaterUniform data = {frame.invViewProj, frame.proj * frame.view, vp, frame.viewportZ,
-      frame.depthContract, inverse(frame.view)[3], frame.sunDir, frame.sunColor, frame.ambient};
+      frame.depthContract, inverse(frame.view)[3], frame.sunDir, frame.sunColor, frame.ambient, {}};
   // The first producer publishes only the far endpoint and validity. Use the
   // receiver's own format-to-quantum function when that field is absent.
   if (data.depthContract.z <= 0.0f)
@@ -164,6 +164,13 @@ void War3WaterSurfacePass::Run(const Rc<DxvkCommandList>& ctx, const War3Pipelin
     if (!finite(data.invViewProj[i]) || !finite(data.viewProj[i]))
       return;
   }
+
+  // The ground in the middle of the view, as the water at the game's own draw.
+  const Vector4 forward = inverse(frame.view)[2];
+  const float reach = forward.z < -0.1f && data.camera.z > 0.0f ? data.camera.z / -forward.z : 0.0f;
+  const auto flow = m_flow.turn(input.settings->water.flowDirection,
+      data.camera.x + forward.x * reach, data.camera.y + forward.y * reach);
+  data.flow = Vector4(flow.cosine, flow.sine, flow.x, flow.y);
 
   if (!preparePipeline(input.colorView->info().format, target->info().sampleCount))
     return;

@@ -934,6 +934,164 @@ void DrawSunCurveBar(War3RenderSettings& s, float hours) {
   }
 }
 
+// ---- The water dial ---------------------------------------------------------
+//
+// Where the water flows and how fast, seen from above as the sun dial: from
+// the centre towards the handle, and the farther out the faster. The crests
+// drawn on it move the way and at the pace the water will.
+
+constexpr float kWaterMaxSpeed = 3.0f; // Water.WaveSpeed's own range
+constexpr float kWaterStill = 0.05f;   // of the radius: at the centre it stands still
+
+float WrapDegrees(float degrees) {
+  if (!std::isfinite(degrees))
+    return War3WaterSettings().flowDirection;
+  degrees = std::fmod(degrees, 360.0f);
+  return degrees < 0.0f ? degrees + 360.0f : std::fabs(degrees); // no -0
+}
+
+const char* WaterBearing(float degrees) {
+  static const char* const names[8] = { "东", "东北", "北", "西北", "西", "西南", "南", "东南" };
+  return names[int(std::lround(WrapDegrees(degrees) / 45.0f)) % 8];
+}
+
+void DrawWaterDial(War3WaterSettings& water) {
+  ImGuiIO& io = ImGui::GetIO();
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const float size = std::clamp(avail, 170.0f, 240.0f);
+  const float label = ImGui::GetFontSize() * 0.85f;
+  if (avail > size)
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - size) * 0.5f);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton("##waterdial", ImVec2(size, size + label * 1.6f));
+  const bool hovered = ImGui::IsItemHovered();
+  const bool active = ImGui::IsItemActive();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+
+  const ImVec2 c(origin.x + size * 0.5f, origin.y + size * 0.5f);
+  const float rim = size * 0.5f - 3.0f;
+  const float reach = rim - 12.0f; // the handle at full speed stays inside the rim
+  const ImVec2 m(io.MousePos.x - c.x, io.MousePos.y - c.y);
+  const float distance = std::sqrt(m.x * m.x + m.y * m.y);
+  static bool dragging = false;
+  if (ImGui::IsItemActivated())
+    dragging = distance <= rim;
+  else if (!active)
+    dragging = false;
+  if (dragging) {
+    const float out = std::min(distance / reach, 1.0f);
+    if (out <= kWaterStill) {
+      water.waveSpeed = 0.0f; // the direction stays for when it moves again
+    } else {
+      water.waveSpeed = out * kWaterMaxSpeed;
+      water.flowDirection = WrapDegrees(std::atan2(-m.y, m.x) * (180.0f / kDialPi));
+      if (io.KeyCtrl) {
+        water.waveSpeed = std::max(0.25f, std::round(water.waveSpeed * 4.0f) * 0.25f);
+        water.flowDirection = WrapDegrees(std::round(water.flowDirection / 15.0f) * 15.0f);
+      }
+    }
+  }
+  water.waveSpeed = std::clamp(std::isfinite(water.waveSpeed) ? water.waveSpeed : 1.0f, 0.0f, kWaterMaxSpeed);
+  if (dragging || (hovered && distance <= rim)) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (!dragging)
+      ImGui::SetTooltip("从圆心往外拖：指向哪边，水就往哪边流；离圆心越远，流得越快\n"
+                        "拖回圆心，水面静止；按住 Ctrl 对齐 15° 和 0.25 倍速度");
+  }
+
+  const float angle = WrapDegrees(water.flowDirection) * (kDialPi / 180.0f);
+  const ImVec2 u(std::cos(angle), -std::sin(angle)), n(-u.y, u.x); // on the screen, y down
+  const float speed = water.waveSpeed;
+  const ImVec2 handle(c.x + u.x * reach * speed / kWaterMaxSpeed, c.y + u.y * reach * speed / kWaterMaxSpeed);
+
+  DialRadial(dl, c, rim, ImVec4(0.16f, 0.44f, 0.56f, 1.0f), ImVec4(0.03f, 0.13f, 0.24f, 1.0f), 8, 64);
+  // The crests, across the way they move. Their travel is integrated, so a
+  // new speed does not make them jump.
+  static float travel = 0.0f;
+  constexpr float kSpacing = 19.0f;
+  travel = std::fmod(travel + std::min(io.DeltaTime, 0.1f) * speed * 22.0f, kSpacing * 2.0f);
+  for (int k = -int(rim / kSpacing) - 2; k <= int(rim / kSpacing); ++k) {
+    const float at = float(k) * kSpacing + travel;
+    const float chord2 = rim * rim - at * at;
+    if (chord2 <= 64.0f)
+      continue;
+    const float half = std::sqrt(chord2) - 5.0f;
+    const float bright = (k & 1) ? 0.13f : 0.24f;
+    constexpr int kSteps = 22;
+    ImVec2 previous;
+    for (int i = 0; i <= kSteps; ++i) {
+      const float across = -half + 2.0f * half * float(i) / float(kSteps);
+      float along = at + 2.6f * std::sin(across * 0.085f + float(k & 1) * 2.1f);
+      const float limit = std::sqrt(std::max(0.0f, rim * rim - across * across)) - 3.0f;
+      along = std::clamp(along, -limit, limit);
+      const ImVec2 p(c.x + u.x * along + n.x * across, c.y + u.y * along + n.y * across);
+      if (i > 0) {
+        const float middle = 1.0f - std::fabs(across) / (half + 1.0f);
+        dl->AddLine(previous, p, DialColor(ImVec4(0.78f, 0.94f, 1.0f, bright * (0.25f + 0.75f * middle))), 1.6f);
+      }
+      previous = p;
+    }
+  }
+  // Speed 1 and 2, the winds, the rim.
+  for (float ring : { 1.0f, 2.0f })
+    dl->AddCircle(c, reach * ring / kWaterMaxSpeed, DialColor(ImVec4(1, 1, 1, 0.16f)), 64, 1.0f);
+  {
+    const ImU32 wind = DialColor(ImVec4(1, 1, 1, 0.50f));
+    const float inset = rim - label * 0.75f;
+    DialText(dl, label, ImVec2(c.x, c.y - inset), wind, "北");
+    DialText(dl, label, ImVec2(c.x, c.y + inset), wind, "南");
+    DialText(dl, label, ImVec2(c.x + inset, c.y), wind, "东");
+    DialText(dl, label, ImVec2(c.x - inset, c.y), wind, "西");
+  }
+  dl->AddCircle(c, rim, DialColor(ImVec4(0, 0, 0, 0.55f)), 96, 2.0f);
+  dl->AddCircle(c, rim - 1.5f, DialColor(ImVec4(1, 1, 1, 0.16f)), 96, 1.0f);
+
+  // From the centre to the handle, an arrow head in front of it.
+  const ImU32 dark = DialColor(ImVec4(0, 0, 0, 0.55f)), gold = DialColor(ImVec4(1.0f, 0.86f, 0.42f, 1.0f));
+  dl->AddCircleFilled(c, 3.2f, dark, 16);
+  if (speed > 0.0f) {
+    dl->AddLine(c, handle, dark, 5.0f);
+    dl->AddLine(c, handle, gold, 2.6f);
+    const auto head = [&](float length, float width, ImU32 color) {
+      dl->AddTriangleFilled(ImVec2(handle.x + u.x * length, handle.y + u.y * length),
+                            ImVec2(handle.x + n.x * width - u.x * 4.0f, handle.y + n.y * width - u.y * 4.0f),
+                            ImVec2(handle.x - n.x * width - u.x * 4.0f, handle.y - n.y * width - u.y * 4.0f), color);
+    };
+    head(12.5f, 9.5f, dark);
+    head(10.0f, 7.5f, gold);
+  } else {
+    dl->AddCircleFilled(c, 6.0f, gold, 20);
+    dl->AddCircle(c, 7.0f, dark, 20, 1.5f);
+  }
+  if (dragging)
+    dl->AddCircle(handle, 13.0f, DialColor(ImVec4(1, 1, 1, 0.75f)), 28, 1.6f);
+
+  char text[96];
+  if (speed > 0.0f)
+    std::snprintf(text, sizeof(text), "向%s流 %d° · 速度 %.2f", WaterBearing(water.flowDirection),
+                  int(std::lround(WrapDegrees(water.flowDirection))) % 360, speed);
+  else
+    std::snprintf(text, sizeof(text), "%s", "水面静止");
+  DialText(dl, ImGui::GetFontSize(), ImVec2(c.x, origin.y + size + label * 0.75f), DialColor(ImVec4(1, 1, 1, 0.92f)), text);
+
+  const struct { const char* name; float degrees; } quick[] = {
+      { "向上", 90.0f }, { "向下", 270.0f }, { "向左", 180.0f }, { "向右", 0.0f } };
+  for (const auto& way : quick) {
+    if (ImGui::SmallButton(way.name)) {
+      water.flowDirection = way.degrees;
+      if (water.waveSpeed <= 0.0f)
+        water.waveSpeed = War3WaterSettings().waveSpeed;
+    }
+    ImGui::SameLine();
+  }
+  if (ImGui::SmallButton("恢复默认##waterflow")) {
+    water.flowDirection = War3WaterSettings().flowDirection;
+    water.waveSpeed = War3WaterSettings().waveSpeed;
+  }
+  DialHelp("地图或自己换的水面贴图有自己的流动方向，把圆盘指到同一边，波纹和光影就跟着它走。\n"
+           "上北下南，和游戏默认视角的屏幕一致。改过的方向和速度会自动保存。");
+}
+
 // The sun section of the shadow settings: the dial, the time controls, the
 // real shadow length and the colour curve.
 void DrawSunDial(War3RenderSettings& s) {
@@ -1865,6 +2023,7 @@ void War3Imgui::drawDebugWindow() {
           ImGui::Separator();
           ImGui::Checkbox("水面效果", &settings.water.surfaceEnabled);
           ImGui::BeginDisabled(!settings.water.surfaceEnabled);
+          DrawWaterDial(settings.water);
           ImGui::SliderInt("原位水面", &settings.water.inPlace, 0, 2,
                            settings.water.inPlace == 0 ? "%d 关闭" : settings.water.inPlace == 1 ? "%d 开启" : "%d 自动（独显）",
                            ImGuiSliderFlags_AlwaysClamp);
@@ -1883,8 +2042,6 @@ void War3Imgui::drawDebugWindow() {
           ImGui::SliderFloat("阳光闪烁##water", &settings.water.specular, 0.0f, 2.0f,
                              "%.2f", ImGuiSliderFlags_AlwaysClamp);
           ImGui::SliderFloat("波纹起伏##water", &settings.water.waveScale, 0.0f, 2.0f,
-                             "%.2f", ImGuiSliderFlags_AlwaysClamp);
-          ImGui::SliderFloat("波纹速度##water", &settings.water.waveSpeed, 0.0f, 3.0f,
                              "%.2f", ImGuiSliderFlags_AlwaysClamp);
           if (ImGui::TreeNode("后合成（原位水面关闭时）")) {
             ImGui::SliderFloat("后合成清澈度##water", &settings.water.clarity, 0.0f, 1.0f,

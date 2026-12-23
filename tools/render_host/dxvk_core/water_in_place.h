@@ -3,6 +3,7 @@
 #include "d3d9_backend.h"
 #include "../../../src/d3d9/d3d9_war3_settings.h"
 #include "../../../src/d3d9/war3/platform/war3_proxy_diag_block.h"
+#include "../../../src/d3d9/war3/render/war3_water_flow.h"
 #include "../../../src/dxvk/dxvk_context.h"
 #include "../../../src/dxvk/dxvk_device.h"
 #include <chrono>
@@ -38,6 +39,7 @@ private:
     dxvk::Vector4 viewport, depthRange, controls;
     float time = 0, waveScale = 0, forwardX = 0, forwardY = 0;
     dxvk::Vector4 camera, toSun, sunColor, ambient, lightControls;
+    dxvk::Vector4 flow; // cos and sin of the turn, its offset (war3_water_flow.h)
   };
   static_assert(offsetof(Uniform, world) == 0 && offsetof(Uniform, invViewProj) == 64);
   static_assert(offsetof(Uniform, view) == 128 && offsetof(Uniform, viewProj) == 192);
@@ -46,11 +48,11 @@ private:
   static_assert(offsetof(Uniform, waveScale) == 308 && offsetof(Uniform, forwardX) == 312 && offsetof(Uniform, forwardY) == 316);
   static_assert(offsetof(Uniform, camera) == 320 && offsetof(Uniform, toSun) == 336);
   static_assert(offsetof(Uniform, sunColor) == 352 && offsetof(Uniform, ambient) == 368);
-  static_assert(offsetof(Uniform, lightControls) == 384 && sizeof(Uniform) == 400);
+  static_assert(offsetof(Uniform, lightControls) == 384 && offsetof(Uniform, flow) == 400 && sizeof(Uniform) == 416);
   Reason snapshot(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx,
                   const Rc<dxvk::DxvkImage>& color, const Rc<dxvk::DxvkImage>& depth);
   bool fillUniform(Uniform& data, const d9::FixedFunctionState& fixed, const D3DVIEWPORT9& vp,
-                   const dxvk::Matrix4& stockInverseView) const;
+                   const dxvk::Matrix4& stockInverseView);
   void bindUniform(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx, const Uniform& data);
   warvk::diag::CasterSettingsView m_settingsView;
   dxvk::War3WaterSettings m_settings;
@@ -63,6 +65,8 @@ private:
   Uniform m_lastUniform;
   std::chrono::steady_clock::time_point m_tick = std::chrono::steady_clock::now();
   double m_waveTime = 0;
+  // The first swell of the shader runs towards 15 degrees (dirs[0]).
+  dxvk::war3::render::WaterFlow m_flow{15.0f};
   // One bounded, periodically sampled world scene. Only completed submissions are read.
   static constexpr uint32_t MaxTimedDraws = 64;
   struct Timestamps : dxvk::RcObject {
