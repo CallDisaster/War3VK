@@ -30,4 +30,23 @@ Windows 10/11。用过 `WarVK_LockD3D9.cmd` 的，更新前先运行 `WarVK_Unlo
 
 ## 验证范围（请如实阅读）
 
-（验收后填）
+- 正式 DLL 通过断言开启的 CPU 测试 131/131、全量静态脚本 303/303、正式配置审计与精确 no-work 检查。64 位渲染进程在本版
+  冻结源码里构建；转发层（`warvk-d3d9-front.dll`）没有改动，和 1.31.02 是同一个文件。
+- 渲染门禁：原版 x86 渲染与 64 位转发执行同一组 D3D9 调用，逐像素比对一致（范围、数据层记录、绘制批三组）。
+- 沙盒：1,200 个步兵同屏（每帧 5.3 万个骨骼矩阵）两种方式都不撕裂；16,000～30,000 顶点的几何体两种方式都画对；模型倒影开和关、
+  水流圆盘的面板截图都检查过；镜头在两层高低不同的水面之间移动时，倒影淡出再淡入。
+- 沙盒长时间运行：官方 8 人图 Gold Rush 上连续战斗两局，每局 4 分钟，0 错误，内存没有持续上涨。
+- 沙盒：Lost Temple 上 1.31.02 与 1.31.03 两种方式各一局对比，0 错误；渲染进程意外停止和模拟的显卡设备丢失，都正常弹窗并留下报告。
+- 真人试玩：一局约 4 分钟（64 位渲染），日志 0 错误。
+- **没覆盖的：** 真人从头到尾打完的一整局；联机；Intel/AMD 显卡和核显；战役存档读档；空闲机器上的精确性能（测试时电脑同时在做
+  别的事，倒影在独立显卡上大约多 0.05～0.1 毫秒）。完整边界见 `docs/RELEASE_1.31.03.md`。
+
+---
+
+WarVK 1.31.03: models no longer tear when very many units are in view (the game's ring of 30,000 bone matrices per
+frame now holds 60,000, in both the single-process and the 64-bit mode); ships, units, flyers, buildings and trees are
+mirrored in the water (64-bit rendering, on by default on discrete GPUs, the 模型倒影 slider under 水面 in the Ctrl+F1
+panel, `Water.ModelReflection`); a dial there sets which way and how fast the water flows (`Water.FlowDirection`,
+`Water.WaveSpeed`); geosets over 16,384 vertices now also draw in the single-process mode. Shader API 1.2.0 and the
+JASS wire `warvk:v1` are unchanged. Replace `d3d9.dll` and `WarVK\x64` together; back up your DLL and exit the game
+first. Verified in isolated automation on one NVIDIA GPU, not in a full game played by hand.
