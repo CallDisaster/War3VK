@@ -4,6 +4,7 @@
 #include "../../../src/dxvk/dxvk_context.h"
 #include "../../../src/dxvk/dxvk_device.h"
 #include <d3d9.h>
+#include <chrono>
 
 namespace warvk::host::dxvkcore {
 
@@ -18,6 +19,13 @@ public:
   dxvk::war3::render::WaterMirrorPlane plane;
 
   void beginFrame() { m_drawn = false; }
+  // A frame of water begins; without it the water of the last one is gone.
+  void beginPlane(bool water) {
+    const auto now = std::chrono::steady_clock::now();
+    if (water) plane.begin(std::chrono::duration<float>(now - m_tick).count());
+    else plane.clear();
+    m_tick = now;
+  }
   // The first use in a frame clears the picture. False without the memory for
   // it: no reflection then, and no other try until the size changes.
   bool bindTargets(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx,
@@ -36,6 +44,7 @@ private:
   Rc<dxvk::DxvkImageView> m_color, m_sampled, m_depth;
   uint32_t m_width = 0, m_height = 0;
   bool m_drawn = false;
+  std::chrono::steady_clock::time_point m_tick = std::chrono::steady_clock::now();
 };
 
 }

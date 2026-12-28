@@ -18,17 +18,21 @@ public:
   // Water this far from the plane still shows its picture (the shader fades
   // it out over the same distance).
   static constexpr float Level = 6.0f;
+  // A picture holds one level. While the view moves from one to another, the
+  // reflection goes out before it comes back on the other: seconds each way.
+  static constexpr float FadeSeconds = 0.2f;
 
   WaterMirrorPlane() : m_grid(size_t(GridCells) * GridCells / 64) { }
 
-  // A frame begins: the water collected during the last one becomes current.
-  void begin() {
+  // A frame begins, `seconds` after the last one: the water collected during
+  // that becomes current.
+  void begin(float seconds = 0.0f) {
     for (const Cell& cell : m_cells)
       if (cell.index >= 0)
         m_grid[size_t(cell.index) / 64] = 0;
     m_cells.swap(m_next);
     m_next.clear();
-    choose();
+    choose(std::clamp(seconds, 0.0f, 0.1f) / FadeSeconds);
     if (m_valid)
       for (const Cell& cell : m_cells)
         if (cell.index >= 0 && std::abs(cell.z - m_height) <= Level)
@@ -60,6 +64,8 @@ public:
 
   bool valid() const { return m_valid; }
   float height() const { return m_height; }
+  // How much of the reflection to show, 0 to 1.
+  float strength() const { return m_strength; }
 
   // Whether anything of a box in the world is seen in the water from `eye`.
   // A point at height h above the water shows where the line from the eye to
@@ -107,9 +113,10 @@ private:
   }
 
   // The height with the most tiles in view. The current one stays until
-  // another has half as many again, so the picture does not jump to and fro
-  // while two levels are about equal.
-  void choose() {
+  // another has half as many again, so the picture does not go to and fro
+  // while two levels are about equal. It then fades out, and the other in.
+  // With none of its water left in view there is nothing to fade.
+  void choose(float step) {
     struct Group { float z; uint32_t count; };
     std::array<Group, 16> groups{};
     size_t used = 0;
@@ -129,18 +136,25 @@ private:
     }
     const auto best = std::max_element(groups.begin(), groups.begin() + used,
         [](const Group& a, const Group& b) { return a.count < b.count; });
-    if (!used) {
-      m_valid = false;
-    } else if (!m_valid || !current || best->count > current + current / 2) {
-      m_valid = true;
+    if (!used || !m_valid || !current) {
+      m_valid = used != 0;
+      m_height = m_valid ? best->z : 0.0f;
+      m_strength = 1.0f;
+      m_leaving = false;
+      return;
+    }
+    m_leaving = best->count > (m_leaving ? current : current + current / 2);
+    m_strength = std::clamp(m_leaving ? m_strength - step : m_strength + step, 0.0f, 1.0f);
+    if (m_leaving && m_strength == 0.0f) {
       m_height = best->z;
+      m_leaving = false;
     }
   }
 
   std::vector<Cell> m_cells, m_next;
   std::vector<uint64_t> m_grid;
-  float m_height = 0.0f;
-  bool m_valid = false;
+  float m_height = 0.0f, m_strength = 1.0f;
+  bool m_valid = false, m_leaving = false;
 };
 
 } // namespace dxvk::war3::render

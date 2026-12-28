@@ -223,7 +223,7 @@ bool WaterInPlace::fillUniform(Uniform& u, const d9::FixedFunctionState& fixed, 
     }
   }
   u.lightControls = Vector4(m_settings.reflection, m_settings.specular, m_settings.caustics, 0);
-  u.mirror = Vector4(m_mirror ? m_settings.modelReflection : 0.0f, m_mirrorHeight, 0, 0);
+  u.mirror = Vector4(m_mirror ? m_settings.modelReflection * m_mirrorShare : 0.0f, m_mirrorHeight, 0, 0);
   return true;
 }
 

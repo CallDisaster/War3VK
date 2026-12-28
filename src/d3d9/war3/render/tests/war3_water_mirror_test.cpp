@@ -64,21 +64,57 @@ int main() {
   lake(plane, 4096, 0, 9, 38);      // 81
   plane.begin();
   CHECK(plane.height() == -90.0f);
-  lake(plane, 0, 0, 8, -90);        // 64
-  lake(plane, 4096, 0, 10, 38);     // 100
-  plane.begin();
-  CHECK(plane.height() == 38.0f);
+  // Then it fades out before the other fades in, over the time that passes;
+  // a long stall is no jump.
+  const auto both = [&](int low, int high) {
+    lake(plane, 0, 0, low, -90);
+    lake(plane, 4096, 0, high, 38);
+  };
+  const auto near = [](float a, float b) { return std::abs(a - b) < 1e-4f; };
+  both(8, 10);                      // 64, 100
+  plane.begin(0.05f);
+  CHECK(plane.height() == -90.0f && near(plane.strength(), 0.75f));
+  both(8, 10);
+  plane.begin(5.0f);
+  CHECK(plane.height() == -90.0f && near(plane.strength(), 0.25f));
+  // Turned back while the first is the larger again: it comes back.
+  both(10, 8);
+  plane.begin(0.05f);
+  CHECK(plane.height() == -90.0f && near(plane.strength(), 0.5f));
+  both(8, 10);
+  plane.begin(0.05f);
+  // Leaving, the other only has to stay the larger.
+  both(8, 9);                       // 64, 81
+  plane.begin(0.1f);
+  CHECK(plane.height() == 38.0f && plane.strength() == 0.0f);
+  both(8, 10);
+  plane.begin(0.05f);
+  CHECK(plane.height() == 38.0f && near(plane.strength(), 0.25f));
+  for (int i = 0; i < 9; ++i) {
+    both(8, 10);
+    plane.begin(0.02f);
+  }
+  CHECK(plane.height() == 38.0f && plane.strength() == 1.0f);
+  both(8, 10);
+  plane.begin(0.02f);
   // Only water at that height counts as the mirror.
   CHECK(!plane.shows({300, 300, 0}, {400, 400, 200}, eye));
   CHECK(plane.shows({4400, 300, 0}, {4500, 400, 200}, eye));
   lake(plane, 0, 0, 8, -90);
   lake(plane, 4096, 0, 7, 38);      // 49
-  plane.begin();
-  CHECK(plane.height() == 38.0f);
-  // Gone from the view: the other at once.
+  plane.begin(0.02f);
+  CHECK(plane.height() == 38.0f && plane.strength() == 1.0f);
+  // Gone from the view: the other at once, and whole. So is a cut of the
+  // camera in the middle of a fade.
   lake(plane, 0, 0, 2, -90);
-  plane.begin();
-  CHECK(plane.height() == -90.0f);
+  plane.begin(0.02f);
+  CHECK(plane.height() == -90.0f && plane.strength() == 1.0f);
+  both(2, 8);
+  plane.begin(0.1f);
+  CHECK(near(plane.strength(), 0.5f));
+  lake(plane, 4096, 0, 8, 38);
+  plane.begin(0.02f);
+  CHECK(plane.height() == 38.0f && plane.strength() == 1.0f);
 
   // A sloping tile between two levels has no height; a tile off the largest
   // map or with a bad corner is left out.

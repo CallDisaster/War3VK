@@ -114,6 +114,10 @@ class InPlaceWater(unittest.TestCase):
         self.assertLess(replay.index("owner.water->beginTiming("), replay.index("recordDraw("))
         # Without the memory for the picture: no reflection, not a stopped renderer.
         self.assertRegex(replay, r"if \(!mirror\.bindTargets\([^;]+\)\)\s*return false;")
+        # Between two levels of water the reflection fades (war3_water_mirror.h), on the time that passes.
+        self.assertIn("owner.water->setMirror(mirror.picture(), height, mirror.plane.strength());", replay)
+        self.assertIn("owner.mirror->beginPlane(owner.mirror->collecting);", body(BACKEND, "void D3D9Backend::beginWaterScene("))
+        self.assertIn("plane.begin(std::chrono::duration<float>(now - m_tick).count());", source(HOST / "water_mirror.h"))
         self.assertIn("catch (const DxvkError&) { }", source(HOST / "water_mirror.cpp"))
         self.assertLess(replay.index("owner.bindTargets();"), replay.index("owner.water->endTiming("))
         draw = body(BACKEND, "void D3D9Backend::recordDraw(")
@@ -144,7 +148,7 @@ class InPlaceWater(unittest.TestCase):
         # The picture is half the size of the game's target and starts at the same corner.
         self.assertIn("vec2 at = 0.5 * (gl_FragCoord.xy +", body(FS, "vec4 mirroredModels("))
         # Without a picture this frame, or with the slider at 0, nothing is read.
-        self.assertIn("u.mirror = Vector4(m_mirror ? m_settings.modelReflection : 0.0f, m_mirrorHeight, 0, 0);",
+        self.assertIn("u.mirror = Vector4(m_mirror ? m_settings.modelReflection * m_mirrorShare : 0.0f, m_mirrorHeight, 0, 0);",
                       body(WATER, "bool WaterInPlace::fillUniform("))
         self.assertIn("m_mirror = nullptr;", body(WATER, "void WaterInPlace::beginScene("))
         self.assertIn("m_mirror = nullptr;", body(WATER, "void WaterInPlace::resetTargets("))

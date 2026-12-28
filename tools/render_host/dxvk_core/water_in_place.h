@@ -25,7 +25,9 @@ public:
   // for none, and the picture this scene's water reads. Without one it reads
   // nothing.
   float mirrorStrength() const { return m_enabled && !referenceStyle() ? m_settings.modelReflection : 0.0f; }
-  void setMirror(const Rc<dxvk::DxvkImageView>& picture, float height) { m_mirror = picture; m_mirrorHeight = height; }
+  void setMirror(const Rc<dxvk::DxvkImageView>& picture, float height, float share) {
+    m_mirror = picture; m_mirrorHeight = height; m_mirrorShare = share;
+  }
   void resetTargets(const Rc<dxvk::DxvkContext>& ctx);
   // A refusal leaves the original geometry pending.
   Reason bind(const Rc<dxvk::DxvkDevice>& device, const Rc<dxvk::DxvkContext>& ctx,
@@ -66,7 +68,7 @@ private:
   bool m_enabled = false, m_first = true, m_firstTiming = true, m_drewThisFrame = false;
   Reason m_snapshotResult = Reason::Snapshot;
   Rc<dxvk::DxvkImageView> m_color, m_depth, m_mirror;
-  float m_mirrorHeight = 0;
+  float m_mirrorHeight = 0, m_mirrorShare = 1;
   Rc<dxvk::DxvkShader> m_vs, m_fs, m_cinemaFs, m_spectralFs;
   uint64_t m_cinemaRevision=0;
   Rc<dxvk::DxvkBuffer> m_uniform;

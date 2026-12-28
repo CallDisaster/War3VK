@@ -2908,7 +2908,7 @@ bool D3D9Backend::drawMirror() {
   owner.additionalSamplers = additional;
   owner.bindTargets();
   owner.water->endTiming(owner.commands);
-  owner.water->setMirror(mirror.picture(), height);
+  owner.water->setMirror(mirror.picture(), height, mirror.plane.strength());
   owner.streamListDraws += uint32_t(draws.size());
   ++m_stats.water.mirrorPasses;
   m_stats.water.mirrorDraws += draws.size();
@@ -3260,8 +3260,7 @@ void D3D9Backend::beginWaterScene(const fx::scene::ShadowPacket& shadow) {
   owner.mirror->draws.clear();
   owner.mirror->beginFrame();
   owner.mirror->collecting = owner.streamMode && !owner.cinema && owner.water->mirrorStrength() > 0.0f;
-  if (owner.mirror->collecting) owner.mirror->plane.begin();
-  else owner.mirror->plane.clear();
+  owner.mirror->beginPlane(owner.mirror->collecting);
   if (owner.materials) owner.materials->beginFrame(owner.device, m_stats.gpuCompleted);
 }
 
