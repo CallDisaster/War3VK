@@ -6,6 +6,8 @@
 #include "d3d9_bridge.h"
 #include "d3d9_war3_hook.h"
 #include "war3/game/war3_bone_pool.h"
+#include "war3/model/war3_model_hook.h"
+#include "war3/platform/war3_player_settings.h"
 #include "war3/game/war3_geoset_rings.h"
 #include "war3/platform/war3_startup_error.h"
 
@@ -487,7 +489,8 @@ namespace dxvk {
 
       // Install War3 Hooks immediately after device creation
       TraceD3D9Interface("install-hooks-begin", traceOrdinal, device.ptr());
-      war3::game::EnlargeBonePool();
+      war3::game::EnlargeBonePool(war3::player::BonePoolScaleAtStartup());
+      war3::model::FitBlendedPaletteToBonePool();
       War3Hook::InstallHooks(device.ptr());
       TraceD3D9Interface("install-hooks-end", traceOrdinal, device.ptr());
       *ppReturnedDeviceInterface = device.ref();

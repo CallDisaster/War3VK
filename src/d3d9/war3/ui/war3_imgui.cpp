@@ -26,6 +26,8 @@
 #include "../render/war3_stage11_snapshot_page_policy.h"
 #include "../memory/war3_shadow_arena_stats.h"
 #include "../platform/war3_player_settings.h"
+#include "../game/war3_bone_pool.h"
+#include "../model/war3_model_hook.h"
 #include "../platform/war3_proxy_diag.h"
 #include "../platform/war3_proxy_frame.h"
 #include "../effects/war3_sun_cycle.h"
@@ -417,12 +419,22 @@ void OpenWaterForTest() {
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
 }
 
+// Sandbox only (WARVK_D3D9_PANEL_TEST_OPEN=render): only the render settings
+// open, seen from their top.
+bool RenderPanelTest() {
+  static const bool test = [] {
+    wchar_t value[8] = {};
+    return GetEnvironmentVariableW(L"WARVK_D3D9_PANEL_TEST_OPEN", value, 8) == 6 && wcscmp(value, L"render") == 0;
+  }();
+  return test;
+}
+
 void OpenSectionForTest() {
   static const bool test = [] {
     wchar_t value[4] = {};
     return GetEnvironmentVariableW(L"WARVK_D3D9_EVIDENCE_TEST", value, 4) == 1 && value[0] == L'1';
   }();
-  if (test && !SunDialTest() && !WaterPanelTest())
+  if (test && !SunDialTest() && !WaterPanelTest() && !RenderPanelTest())
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
 }
 
@@ -1525,6 +1537,8 @@ void War3Imgui::drawDebugWindow() {
 
     OpenSunDialForTest();
     OpenWaterForTest();
+    if (RenderPanelTest())
+      ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     if (ImGui::CollapsingHeader("内置渲染设置")) {
       // Proxy mode: the settings mailbox is the data layer's own and the host
       // takes it with the frame's records; there is no pipeline here.
@@ -1576,6 +1590,30 @@ void War3Imgui::drawDebugWindow() {
           if (ImGui::IsItemHovered())
             ImGui::SetTooltip("被山、墙或建筑完全挡住的地形和装饰物不再交给游戏绘制，低视角下帧数更高。"
                               "\n影子或倒影看得见的物体照常绘制。");
+        }
+        {
+          static constexpr uint32_t scales[] = {1u, 2u, 4u, 8u, 16u};
+          static constexpr const char* names[] = {"原版（会撕裂）", "2 倍", "4 倍（默认）", "8 倍", "16 倍"};
+          int choice = 0;
+          for (int i = 0; i < IM_ARRAYSIZE(scales); ++i)
+            if (scales[i] <= settings.bonePoolScale)
+              choice = i;
+          if (ImGui::Combo("模型抗撕裂", &choice, names, IM_ARRAYSIZE(names)))
+            settings.bonePoolScale = scales[choice];
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("一帧里所有模型共用一块存放骨骼的内存，原版只放得下 30000 块骨骼。"
+                              "\n单位多或模型骨骼多时会放不下，画面上就出现撕裂的长条、模型缺块。"
+                              "\n还会撕裂就调高一档；倍数只影响内存，不影响帧数。改动在重启游戏后生效。");
+          const uint32_t slots = settings.bonePoolScale * game::BonePoolNative;
+          const size_t bytes = size_t(slots) * game::BonePoolMatrixBytes + (m_proxy ? 0u : model::BlendedPaletteBytes(slots));
+          // 1,500 footmen, riflemen and knights in view took 127,000 (12-29).
+          ImGui::TextDisabled("每帧 %u 块骨骼，约够同屏 %u 个普通单位；占内存 %.1f MB", slots, slots / 85u / 10u * 10u,
+                              double(bytes) / 1048576.0);
+          const uint32_t now = game::bonePoolSize.load(std::memory_order_relaxed);
+          if (now == 0u)
+            ImGui::TextDisabled("当前 Game.dll 不支持调整");
+          else if (now != slots)
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "重启游戏后生效（现在是 %u 块）", now);
         }
 
         if (ImGui::TreeNode("Shadow Debug Items")) {

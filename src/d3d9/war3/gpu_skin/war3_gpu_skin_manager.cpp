@@ -2,6 +2,7 @@
 #include "war3_persistent_gpu_package_store.h"
 
 #include "../core/war3_memory.h"
+#include "../game/war3_bone_pool.h"
 #include "../model/war3_model_resource_cache.h"
 #include "../../../util/log/log.h"
 #include "../../../util/util_small_vector.h"
@@ -41,7 +42,6 @@ constexpr size_t kGeosetPrimitiveSnapshotSize =
     kGeosetPrimitiveSnapshotBeginOffset;
 static_assert(kGeosetPrimitiveSnapshotSize == 0x1Cu);
 constexpr uint32_t kInvalidPaletteSlot = 0xFFFFFFFFu;
-constexpr uint32_t kMaxPaletteSlots = 0x3A98u;
 constexpr uint32_t kMaxPaletteGroups = 256u;
 constexpr uint32_t kMaxNativeVertices = 0x4000u;
 constexpr uint32_t kMaxNativeIndices = 0xC000u;
@@ -5183,8 +5183,8 @@ private:
       return;
     }
     if (paletteSlot == kInvalidPaletteSlot ||
-        paletteSlot >= kMaxPaletteSlots ||
-        livePaletteCount > kMaxPaletteSlots - paletteSlot) {
+        paletteSlot >= game::BonePoolReadable() ||
+        livePaletteCount > game::BonePoolReadable() - paletteSlot) {
       recordFallback(GpuSkinManagerFallbackReason::PaletteSlotInvalid);
       return;
     }

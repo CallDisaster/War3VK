@@ -68,7 +68,7 @@ class ProducerPaletteTables(unittest.TestCase):
 
     def test_tables_are_not_allocated_in_proxy_mode(self):
         self.assertIn("dxvk::war3::proxy::Requested()", self.hook)
-        self.assertIn("static ProducerPaletteTable<BlendedPaletteEntry, kSlotBlendedPaletteCacheSize>", self.hook)
+        self.assertIn("static ProducerPaletteTable<BlendedPaletteEntry, kSlotBlendedPaletteCacheLeast>", self.hook)
         self.assertIn("static ProducerPaletteTable<RenderablePartPaletteBindingEntry,", self.hook)
         self.assertNotRegex(self.hook, r"static std::array<(BlendedPaletteEntry|RenderablePartPaletteBindingEntry)")
         # The DLL is loaded and freed more than once in a game process: the

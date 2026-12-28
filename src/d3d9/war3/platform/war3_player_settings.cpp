@@ -72,6 +72,7 @@ const Field kFields[] = {
     F_BOOL("Shadows.PointShadows", shadows.pointShadowEnabled),
     F_BOOL("PostFx.Enabled", postFx.enabled),
     F_BOOL("Performance.OcclusionCulling", occlusionCulling),
+    F_POW2("Performance.BonePool", bonePoolScale, 1, 16),
 
     // 被遮挡描边
     F_BOOL("Outline.Enabled", occludedOutline.enabled),
@@ -284,6 +285,7 @@ const Field kFields[] = {
 #undef WARVK_PLAYER_FIELD_IMPL
 
 constexpr const char* kFpsUnlockedKey = "General.FpsUnlocked";
+constexpr const char* kBonePoolKey = "Performance.BonePool";
 constexpr const char* kBlockNativeStaticShadowsKey = "Shadows.BlockNativeStatic";
 constexpr const char* kNativeShadowModeKey = "Shadows.NativeMode";
 constexpr const char* kTaaModeKey = "Shadows.TaaMode";
@@ -915,6 +917,20 @@ bool BlockNativeStaticShadowsAtStartup() {
     return extras.blockNativeStaticShadows;
   }();
   return block;
+}
+
+uint32_t BonePoolScaleAtStartup() {
+  static const uint32_t scale = [] {
+    auto& state = State();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    LoadLocked(state);
+    const Field* field = FindField(kBonePoolKey);
+    const auto it = state.overrides.find(kBonePoolKey);
+    double value = 0.0;
+    return field && it != state.overrides.end() && ParseFieldValue(*field, it->second, value)
+        ? uint32_t(value) : War3RenderSettings().bonePoolScale;
+  }();
+  return scale;
 }
 
 ApplyReport ApplyAtStartup(War3RenderSettings& settings, Extras& extras) {

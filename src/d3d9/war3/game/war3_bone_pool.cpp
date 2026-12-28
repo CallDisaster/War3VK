@@ -1,20 +1,19 @@
 #include "war3_bone_pool.h"
 #include <windows.h>
 #ifndef _WIN64
+#include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstring>
 #include "war3_geoset_rings.h"
 #include "../../../util/log/log.h"
+#include "../../../util/util_string.h"
 
 namespace dxvk::war3::game {
 namespace {
-constexpr uint32_t nativeCount = 30000;
-// Twice the native ring: +1.4 MiB. Slots must stay below 65,536, the number of
-// slots the shadow producer keeps (kSlotBlendedPaletteCacheSize in
-// war3_model_hook.cpp).
-constexpr uint32_t largeCount = 60000;
-static_assert(largeCount > nativeCount && largeCount <= 65536);
+constexpr uint32_t nativeCount = BonePoolNative;
+// Larger than any size of ours: a ring another plug-in made is taken as it is.
+constexpr uint32_t mostCount = 1000000;
+static_assert(nativeCount * BonePoolMostScale <= mostCount);
 
 constexpr uint32_t resizeRva = 0x12fe10;   // __thiscall(pool, count): grows, keeps the old entries
 constexpr uint32_t limitRva = 0x139039;    // allocator: wrap to 0 past the native count
@@ -69,25 +68,36 @@ bool writeWord(uint8_t* at, uint32_t value) {
 using Resize = void (__thiscall*)(Pool*, uint32_t);
 
 // The allocator's limit is raised last: until then it hands out only entries
-// that exist. Nothing here points into WarVK, so it is never undone.
-const char* enlarge(uint8_t* image, Resize resize) {
+// that exist. Nothing here points into WarVK, so it is never undone, and an
+// earlier load of WarVK or another plug-in may have raised it already: `size`
+// is what the ring holds in the end, 0 if the game's code is not what it was.
+const char* enlarge(uint8_t* image, Resize resize, uint32_t wanted, uint32_t& size) {
+  size = 0;
   const auto base = uint32_t(reinterpret_cast<uintptr_t>(image));
   auto* limit = image + limitRva;
   auto* init = image + initRva;
   auto* pool = reinterpret_cast<Pool*>(image + poolRva);
-  if (!limitCode(limit, base, nativeCount) || !initCode(init, base, nativeCount) ||
+  const uint32_t count = word(limit + limitImmediate);
+  const uint32_t made = word(init + initImmediate);
+  if (count < nativeCount || count > mostCount || made < nativeCount || made > mostCount ||
+      !limitCode(limit, base, count) || !initCode(init, base, made) ||
       std::memcmp(image + resizeRva, resizeCode.data(), resizeCode.size()))
     return "the game's code differs";
-  if (pool->size == 0 && pool->matrices == nullptr) {
+  const bool exists = pool->size != 0 || pool->matrices != nullptr;
+  if (exists ? pool->size < count || pool->matrices == nullptr : made < count) return "the ring differs";
+  size = count;
+  if (wanted <= count) return nullptr;
+  if (!exists) {
     // Not made yet: the game itself makes the large ring.
-    if (!writeWord(init + initImmediate, largeCount)) return "write failed";
-  } else {
-    if (pool->size != nativeCount || pool->matrices == nullptr) return "the ring differs";
-    resize(pool, largeCount);
-    if (pool->size != largeCount || pool->capacity < largeCount || pool->matrices == nullptr)
+    if (made < wanted && !writeWord(init + initImmediate, wanted)) return "write failed";
+  } else if (pool->size < wanted) {
+    resize(pool, wanted);
+    if (pool->size != wanted || pool->capacity < wanted || pool->matrices == nullptr)
       return "the game could not grow the ring";
   }
-  return writeWord(limit + limitImmediate, largeCount) ? nullptr : "write failed";
+  if (!writeWord(limit + limitImmediate, wanted)) return "write failed";
+  size = wanted;
+  return nullptr;
 }
 
 bool requested() {
@@ -96,21 +106,24 @@ bool requested() {
 }
 } // namespace
 
-void EnlargeBonePool() {
+void EnlargeBonePool(uint32_t scale) {
   static std::atomic<bool> done{false};
-  if (done.exchange(true) || !requested()) return;
+  if (done.exchange(true)) return;
   auto* image = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"Game.dll"));
+  uint32_t size = 0;
+  const uint32_t wanted = requested() ? nativeCount * std::clamp(scale, 1u, BonePoolMostScale) : 0u;
   const char* refused = image && IsGenuineRenderGameImage()
-      ? enlarge(image, reinterpret_cast<Resize>(image + resizeRva))
+      ? enlarge(image, reinterpret_cast<Resize>(image + resizeRva), wanted, size)
       : "not the verified 1.27a Game.dll";
+  bonePoolSize.store(size, std::memory_order_relaxed);
   if (refused)
-    Logger::warn(std::string("WarVK bone pool: kept the game's size, ") + refused);
+    Logger::warn(str::format("WarVK bone pool: kept as it was, ", refused, ", matrices=", size));
   else
-    Logger::info("WarVK bone pool: 60000 matrices per frame (game: 30000)");
+    Logger::info(str::format("WarVK bone pool: ", size, " matrices per frame (game: ", nativeCount, ", wanted: ", wanted, ")"));
 }
 } // namespace dxvk::war3::game
 #else
 namespace dxvk::war3::game {
-void EnlargeBonePool() {}
+void EnlargeBonePool(uint32_t) {}
 }
 #endif

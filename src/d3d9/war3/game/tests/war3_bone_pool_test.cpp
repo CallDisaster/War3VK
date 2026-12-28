@@ -49,24 +49,34 @@ bool unchanged(const uint8_t* image) {
 bool cases(uint8_t* image) {
   auto* pool = reinterpret_cast<Pool*>(image + 0xbc6bc8);
   fill(image, true); // the ring exists: grown by the game, then the limit
-  CHECK(!enlarge(image, &fakeResize));
-  CHECK(resizes == 1 && pool->size == 60000 && word(image + 0x139045) == 60000);
+  uint32_t size = 0;
+  const auto grow = [&](uint32_t wanted) { return enlarge(image, &fakeResize, wanted, size) == nullptr; };
+  for (uint32_t wanted : {0u, 30000u}) { // the game's own size: read, not touched
+    CHECK(grow(wanted) && size == 30000 && resizes == 0 && unchanged(image));
+  }
+  CHECK(grow(120000) && size == 120000);
+  CHECK(resizes == 1 && pool->size == 120000 && word(image + 0x139045) == 120000);
   CHECK(word(image + 0x1397c1) == 30000);
-  CHECK(enlarge(image, &fakeResize) && resizes == 1); // a second time is refused
+  CHECK(grow(120000) && size == 120000 && resizes == 1); // a second load of WarVK finds it done
+  CHECK(grow(60000) && size == 120000 && resizes == 1);  // and never makes it smaller
+  CHECK(grow(480000) && size == 480000 && resizes == 2 && word(image + 0x139045) == 480000);
   fill(image, false); // before the game made it: the start-up size and the limit
-  CHECK(!enlarge(image, &fakeResize));
-  CHECK(resizes == 0 && word(image + 0x139045) == 60000 && word(image + 0x1397c1) == 60000);
+  CHECK(grow(120000) && size == 120000);
+  CHECK(resizes == 0 && word(image + 0x139045) == 120000 && word(image + 0x1397c1) == 120000);
   fill(image, true); // no memory: the native limit stays
   growthFails = true;
-  CHECK(enlarge(image, &fakeResize) && unchanged(image));
+  CHECK(!grow(120000) && size == 30000 && unchanged(image));
   fill(image, true); // another plug-in already grew the ring
-  pool->size = 300000;
-  CHECK(enlarge(image, &fakeResize) && resizes == 0 && unchanged(image));
-  for (uint32_t at : {0x139039u, 0x13903bu, 0x139044u, 0x139045u, 0x139049u, 0x1397c0u, 0x1397c1u, 0x1397c6u,
+  pool->size = pool->capacity = 300000;
+  put(image + 0x139045, 300000);
+  CHECK(grow(120000) && size == 300000 && resizes == 0);
+  pool->size = pool->capacity = 60000; // a limit past the end of the ring
+  CHECK(!grow(120000) && size == 0 && resizes == 0);
+  for (uint32_t at : {0x139039u, 0x13903bu, 0x139044u, 0x139045u, 0x139049u, 0x1397c0u, 0x1397c6u,
                       0x1397cbu, 0x12fe10u, 0x12fe2fu}) { // any other edit of the code
     fill(image, true);
     image[at] ^= 1;
-    CHECK(enlarge(image, &fakeResize) && resizes == 0);
+    CHECK(!grow(120000) && size == 0 && resizes == 0);
     image[at] ^= 1;
     CHECK(unchanged(image));
   }

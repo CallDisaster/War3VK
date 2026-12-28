@@ -10,6 +10,7 @@
 #include "../../d3d9_war3_hook.h"
 #include "../core/war3_internal_test_config.h"
 #include "../core/war3_memory.h"
+#include "../game/war3_bone_pool.h"
 #include "../hooks/war3_hook_install_util.h"
 #include "../hooks/war3_hook_perf.h"
 #include "../tools/war3_perf_monitor.h"
@@ -1038,7 +1039,7 @@ void NotePublishedStream1Layout(const CurrentDrawContractRecord& record) {
 bool RecordHasReadyShape(const CurrentDrawContractRecord& record) {
   return record.renderablePart != nullptr && record.meshPayloadPtr != nullptr &&
          record.paletteSlotIndex != 0xFFFFFFFFu &&
-         record.paletteSlotIndex < 0x3A98u && record.paletteAddress != nullptr &&
+         record.paletteSlotIndex < dxvk::war3::game::BonePoolReadable() && record.paletteAddress != nullptr &&
          record.capturedPaletteCount != 0u &&
          record.capturedPaletteCount <= kMaxPaletteMatrices;
 }
@@ -1681,9 +1682,9 @@ int __fastcall Hook_RenderQueueUpdateItemWorldMatrix(int sceneNodePtr,
 
       if (entry.renderablePart != nullptr && entry.meshPayloadPtr != nullptr &&
           entry.paletteSlotIndex != 0xFFFFFFFFu &&
-          entry.paletteSlotIndex < 0x3A98u && entry.payloadWordF0 != 0u &&
+          entry.paletteSlotIndex < dxvk::war3::game::BonePoolReadable() && entry.payloadWordF0 != 0u &&
           entry.payloadWordF0 <= kMaxPaletteMatrices &&
-          entry.paletteSlotIndex + entry.payloadWordF0 <= 0x3A98u) {
+          entry.paletteSlotIndex + entry.payloadWordF0 <= dxvk::war3::game::BonePoolReadable()) {
         const uintptr_t globalPaletteBuffer =
             g_currentDrawContractGameBase != 0u
                 ? uintptr_t(*reinterpret_cast<uint32_t*>(
@@ -2304,7 +2305,7 @@ void PublishCurrentDrawContract(const CurrentDrawContractRecord& record,
     }
 
     if (record.paletteSlotIndex == 0xFFFFFFFFu ||
-        record.paletteSlotIndex >= 0x3A98u) {
+        record.paletteSlotIndex >= dxvk::war3::game::BonePoolReadable()) {
     // Phase 7.52 根因说明：FROZEN 段里 War3 的 8-帧 cadence 让 record.paletteSlotIndex
     // 临时 = 0xFFFFFFFFu。这里仍然早退 publish，但不是 submit 端吃旧 palette 的根因：
     //   1. `preserveLocalReadyRecord` 让 localCacheRecord 保留上次 ready 的 record

@@ -8,6 +8,7 @@
 #include "../render/war3_shadow_runtime_bridge.h"
 // 2026-09-17 S2（收窄版）：分组调色板重映射 / group 表校验 / 等权平均的共享纯计算内核。
 #include "../render/war3_runtime_group_palette_kernel.h"
+#include "../game/war3_bone_pool.h"
 #include "../game/war3_unit.h"
 #include "../model/war3_model_resource_cache.h"
 #include "../model/war3_model_registry.h"
@@ -835,7 +836,7 @@ static uint32_t FindOrUpdatePaletteSlotCache(
   for (size_t i = 0; i < kMaxPaletteSlotCacheEntries; ++i) {
     if (s_paletteSlotCache[i].renderablePart == renderablePart) {
       // 找到缓存条目
-      if (currentSlotIndex != 0xFFFFFFFF && currentSlotIndex < 0x3A98) {
+      if (currentSlotIndex != 0xFFFFFFFF && currentSlotIndex < dxvk::war3::game::BonePoolReadable()) {
         // 更新缓存
         s_paletteSlotCache[i].paletteSlotIndex = currentSlotIndex;
         s_paletteSlotCache[i].lastUpdateFrame = g_paletteSlotCacheHitCount.load(std::memory_order_relaxed);
@@ -860,9 +861,9 @@ static uint32_t FindOrUpdatePaletteSlotCache(
         // （requiredPaletteCount 极大时 uint32 回绕会绕过上界）。改为减法并显式约束
         // requiredPaletteCount 的上界，任何不满足即拒绝（fail-closed）。
         const bool slotDomainValid =
-            boundSlotIndex != 0xFFFFFFFFu && boundSlotIndex < 0x3A98u &&
-            requiredPaletteCount != 0u && requiredPaletteCount <= 0x3A98u &&
-            boundSlotIndex <= 0x3A98u - requiredPaletteCount;
+            boundSlotIndex != 0xFFFFFFFFu && boundSlotIndex < dxvk::war3::game::BonePoolReadable() &&
+            requiredPaletteCount != 0u && requiredPaletteCount <= dxvk::war3::game::BonePoolReadable() &&
+            boundSlotIndex <= dxvk::war3::game::BonePoolReadable() - requiredPaletteCount;
         const bool boundSlotIndexMatchesRemembered =
             boundSlotIndex == s_paletteSlotCache[i].paletteSlotIndex;
         // A3 先于 A4/A5 判定：数量不足的绑定做帧查询是无谓开销。
@@ -973,7 +974,7 @@ static uint32_t FindOrUpdatePaletteSlotCache(
   }
 
   // 没有找到缓存条目，添加新的
-  if (currentSlotIndex != 0xFFFFFFFF && currentSlotIndex < 0x3A98) {
+  if (currentSlotIndex != 0xFFFFFFFF && currentSlotIndex < dxvk::war3::game::BonePoolReadable()) {
     const size_t cacheSlot = s_paletteSlotCacheIndex % kMaxPaletteSlotCacheEntries;
     s_paletteSlotCache[cacheSlot].renderablePart = renderablePart;
     s_paletteSlotCache[cacheSlot].paletteSlotIndex = currentSlotIndex;
@@ -6833,8 +6834,8 @@ bool TryBuildRuntimeGroupPalette(const ShadowModelResourceRecord& resource,
 
     // 2026-09-17 Gap B 补强：除上界外，还必须保证 [slot, slot+requiredCount)
     // 整段落在合法槽位域内，避免把"尾部槽位 + 完整骨架长度"读成越段数据。
-    if (paletteSlotIndex == 0xFFFFFFFF || paletteSlotIndex >= 0x3A98 ||
-        paletteSlotIndex + requiredCount > 0x3A98u)
+    if (paletteSlotIndex == 0xFFFFFFFF || paletteSlotIndex >= dxvk::war3::game::BonePoolReadable() ||
+        paletteSlotIndex + requiredCount > dxvk::war3::game::BonePoolReadable())
       return false;
 
     uintptr_t gameDllBase = reinterpret_cast<uintptr_t>(::GetModuleHandleA("Game.dll"));

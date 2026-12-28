@@ -421,6 +421,12 @@ void Init(uintptr_t gameBase, bool bootstrapOnly = false);
 // before any device exists.
 void AllocateProducerPaletteTables();
 
+// In process: the captured palettes are kept for every place in the game's ring
+// of bone matrices. After EnlargeBonePool, before the hooks are installed.
+void FitBlendedPaletteToBonePool();
+// What they take in memory for a ring of this size.
+size_t BlendedPaletteBytes(uint32_t bonePoolSize);
+
 // 清理只属于当前地图的 producer/cache 状态。Hook 仍保持安装和激活；
 // 地图切换不能把已安装的 MinHook 伪装成已卸载。
 void ResetMapSession();

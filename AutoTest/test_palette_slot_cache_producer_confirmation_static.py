@@ -51,9 +51,9 @@ assert "slotRangeMaxFrameTag == boundFrameTag" in fn[branch:confirm]
 # 槽位域必须保证 [slot, slot+requiredCount) 整段合法，且判定式必须**溢出安全**
 # （2026-09-17 对抗性复核 A-4：不得写成 boundSlotIndex + requiredPaletteCount <= 上界，
 #  requiredPaletteCount 极大时 uint32 回绕会绕过上界）
-assert "boundSlotIndex + requiredPaletteCount <= 0x3A98u" not in fn[branch:confirm]
-assert "requiredPaletteCount <= 0x3A98u" in fn[branch:confirm]
-assert "boundSlotIndex <= 0x3A98u - requiredPaletteCount" in fn[branch:confirm]
+assert "boundSlotIndex + requiredPaletteCount <= dxvk::war3::game::BonePoolReadable()" not in fn[branch:confirm]
+assert "requiredPaletteCount <= dxvk::war3::game::BonePoolReadable()" in fn[branch:confirm]
+assert "boundSlotIndex <= dxvk::war3::game::BonePoolReadable() - requiredPaletteCount" in fn[branch:confirm]
 # 直读两条路径必须仍然存在（有意保留的未证兜底；移除它们时须同时更新上面的口径注释）
 assert "s_paletteSlotCache[cacheSlot].renderablePart = renderablePart;" in fn
 assert "// 没有找到缓存条目，添加新的" in fn
@@ -82,7 +82,7 @@ arena = lam.index("kGlobalPaletteBufferRva")
 assert required < snapshot < slot_resolve < arena
 # 补强：调用点必须把 requiredCount 转发给复核链，并判 [slot, slot+requiredCount) 上界
 assert "renderable.renderablePart, paletteSlotIndex, requiredCount" in lam[slot_resolve:arena]
-assert "paletteSlotIndex + requiredCount > 0x3A98u" in lam[slot_resolve:arena]
+assert "paletteSlotIndex + requiredCount > dxvk::war3::game::BonePoolReadable()" in lam[slot_resolve:arena]
 # 快照必须按需要的矩阵数**精确**校验（2026-09-17 Gap B 补强：原 >= 不足以排除
 # "多带了别人槽位"的调色板；同时加 producer 上限与快照帧新鲜度）
 assert "size() == size_t(requiredCount)" in lam[snapshot:slot_resolve]

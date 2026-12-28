@@ -59,6 +59,9 @@ void RestoreBaseline(Overrides& overrides,
 // Session-latched because UnitUI caches names during map/bootstrap loading.
 bool BlockNativeStaticShadowsAtStartup();
 
+// Performance.BonePool as saved when the game started: the ring is made once.
+uint32_t BonePoolScaleAtStartup();
+
 bool IsKnownKey(const std::string& key);
 size_t KnownKeyCount();
 std::vector<std::string> KnownKeys();

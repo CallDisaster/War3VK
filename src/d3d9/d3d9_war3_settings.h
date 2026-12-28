@@ -578,6 +578,10 @@ struct War3RenderSettings {
   // 64-bit rendering: the game leaves out what the last pictures hide
   // (war3/game/war3_occlusion_cull.h).
   bool occlusionCulling = true;
+
+  // The game's ring of bone matrices, in times its own 30,000
+  // (war3/game/war3_bone_pool.h). Read once, when the game starts.
+  uint32_t bonePoolScale = 4;
 };
 
 } // namespace dxvk

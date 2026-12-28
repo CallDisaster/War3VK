@@ -2,6 +2,7 @@
 #include "war3_device_semantic_predicates.h"
 #include "../core/war3_game_structs.h"
 #include "../core/war3_memory.h"
+#include "../game/war3_bone_pool.h"
 #include "../shadow/war3_shadow_renderer_core.h"
 #include "../model/war3_model_hook.h"
 #include "../model/war3_model_registry.h"
@@ -291,7 +292,7 @@ bool War3TryBuildLiveRuntimeGroupPalette(
       uint32_t boundFrameTag = 0u;
       if (dxvk::war3::model::QueryRenderablePartPaletteSlot(
               partPtr, boundSlotIndex, &boundGroupCount, &boundFrameTag) &&
-          boundSlotIndex != 0xFFFFFFFFu && boundSlotIndex < 0x3A98u) {
+          boundSlotIndex != 0xFFFFFFFFu && boundSlotIndex < dxvk::war3::game::BonePoolReadable()) {
         if (outGroupCount != nullptr)
           *outGroupCount = boundGroupCount;
         if (outFrameTag != nullptr)
@@ -318,7 +319,7 @@ bool War3TryBuildLiveRuntimeGroupPalette(
 
     auto useCachedEntry = [&](PaletteSlotCacheEntry& entry) -> uint32_t {
       entry.lastSeenFrameSerial = frameSerial;
-      if (currentSlotIndex != 0xFFFFFFFFu && currentSlotIndex < 0x3A98u) {
+      if (currentSlotIndex != 0xFFFFFFFFu && currentSlotIndex < dxvk::war3::game::BonePoolReadable()) {
         entry.paletteSlotIndex = currentSlotIndex;
         return currentSlotIndex;
       }
@@ -372,7 +373,7 @@ bool War3TryBuildLiveRuntimeGroupPalette(
 
     uint32_t producerGroupCount = 0u;
     uint32_t producerFrameTag = 0u;
-    if (currentSlotIndex == 0xFFFFFFFFu || currentSlotIndex >= 0x3A98u) {
+    if (currentSlotIndex == 0xFFFFFFFFu || currentSlotIndex >= dxvk::war3::game::BonePoolReadable()) {
       const uint32_t producerSlotIndex =
           queryProducerBindingSlot(&producerGroupCount, &producerFrameTag);
       if (producerSlotIndex == 0xFFFFFFFFu)
@@ -416,7 +417,7 @@ bool War3TryBuildLiveRuntimeGroupPalette(
     const uint32_t slotIndex = resolvePaletteSlotIndex(renderablePart);
     if (outPaletteSlotIndex != nullptr && slotIndex != 0xFFFFFFFFu)
       *outPaletteSlotIndex = slotIndex;
-    if (slotIndex != 0xFFFFFFFFu && slotIndex < 0x3A98u) {
+    if (slotIndex != 0xFFFFFFFFu && slotIndex < dxvk::war3::game::BonePoolReadable()) {
       uint32_t slotMinFrameTag = 0u;
       uint32_t slotMaxFrameTag = 0u;
       uint32_t slotMissingCount = 0u;

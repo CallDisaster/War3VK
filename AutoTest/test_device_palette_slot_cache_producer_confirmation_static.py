@@ -48,7 +48,7 @@ fast = body.index("if (lookup.renderablePart == partPtr")
 use = body[u_start:fast]
 
 # +0x08 当前槽位合法的写入路径保留不变
-cur = use.index("if (currentSlotIndex != 0xFFFFFFFFu && currentSlotIndex < 0x3A98u)")
+cur = use.index("if (currentSlotIndex != 0xFFFFFFFFu && currentSlotIndex < dxvk::war3::game::BonePoolReadable())")
 assert "entry.paletteSlotIndex = currentSlotIndex;" in use[cur:]
 assert "return currentSlotIndex;" in use[cur:]
 
@@ -85,7 +85,7 @@ assert "entry.renderablePart != partPtr || entry.mapEpoch != mapEpoch" in body
 
 # ---- 5. 正向侧：slotIndex 非法时不进 slot 块，PoseFallback 仍可达 ----
 caller = MODULE[end:]
-slot_guard = caller.index("if (slotIndex != 0xFFFFFFFFu && slotIndex < 0x3A98u) {")
+slot_guard = caller.index("if (slotIndex != 0xFFFFFFFFu && slotIndex < dxvk::war3::game::BonePoolReadable()) {")
 arena = caller.index("0xBC6BD0", slot_guard)
 blended = caller.index("QueryBlendedPaletteBySlotIndex(", slot_guard)
 pose_fallback = caller.index("War3LivePaletteBuildPhase::PoseFallback")

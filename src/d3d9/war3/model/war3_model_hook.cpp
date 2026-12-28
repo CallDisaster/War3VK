@@ -16,6 +16,7 @@
 #include "../core/war3_memory.h"
 #include "../core/war3_runtime_profile.h"
 #include "../game/war3_agent.h"
+#include "../game/war3_bone_pool.h"
 #include "../game/war3_unit.h"
 #include "../hooks/war3_hook_install_util.h"
 #include "../hooks/war3_hook_perf.h"
@@ -288,8 +289,8 @@ uintptr_t g_gameBase = 0u;
 // 原实现是 `std::unordered_map<uint32_t, BlendedPaletteEntry>` +
 // `std::vector<Matrix4>`，P0 让每帧一次性写入 14K+ slot 后哈希表和 vector
 // 分配把 Populate 路径压到 94 ms 单帧。改成固定大小开放寻址数组：
-//   - 容量 64K（slotIndex 上限已由 PublishCurrentDrawContract 检查 < 0x3A98
-//     ≈ 14996，小于 16K；预留 64K 给未来扩展。）
+//   - 容量至少 64K，骨骼池（Performance.BonePool）更大时跟着它放大，
+//     见 FitBlendedPaletteToBonePool。
 //   - 直接用 slotIndex 作数组 index，省掉哈希。
 //   - Matrix4 内嵌到 entry，去掉 vector 的堆分配。
 // 查询和写入都是 O(1) 数组访问，没有锁和分配。
@@ -320,10 +321,12 @@ public:
   ProducerPaletteTable()
       : m_entries(dxvk::war3::proxy::Requested()
                       ? nullptr
-                      : new (std::nothrow) Entry[Count]()) {}
+                      : new (std::nothrow) Entry[Count]()),
+        m_count(m_entries ? Count : 0) {}
   ~ProducerPaletteTable() {
     Entry* entries = m_entries;
     m_entries = nullptr;
+    m_count = 0;
     delete[] entries;
   }
   ProducerPaletteTable(const ProducerPaletteTable&) = delete;
@@ -332,19 +335,34 @@ public:
   void allocateIfMissing() {
     if (m_entries == nullptr)
       m_entries = new (std::nothrow) Entry[Count]();
+    m_count = m_entries ? std::max(m_count, Count) : 0;
   }
+  // Before the first writer and reader only. Without the memory the table
+  // stays as it is, and what does not fit is a miss.
+  void grow(size_t count) {
+    if (m_entries == nullptr || count <= m_count)
+      return;
+    Entry* larger = new (std::nothrow) Entry[count]();
+    if (larger == nullptr)
+      return;
+    delete[] m_entries;
+    m_entries = larger;
+    m_count = count;
+  }
+  size_t size() const { return m_count; }
   explicit operator bool() const { return m_entries != nullptr; }
   Entry& operator[](size_t index) const { return m_entries[index]; }
   Entry* begin() const { return m_entries; }
-  Entry* end() const { return m_entries ? m_entries + Count : nullptr; }
+  Entry* end() const { return m_entries ? m_entries + m_count : nullptr; }
 
 private:
   Entry* m_entries;
+  size_t m_count;
 };
 
-// 64K entries × (64 + 8 + 1) ≈ 4.6 MB 常驻，换来热路径 O(1) 写。
-static constexpr uint32_t kSlotBlendedPaletteCacheSize = 65536u;
-static ProducerPaletteTable<BlendedPaletteEntry, kSlotBlendedPaletteCacheSize>
+// 64K entries × 96 B ≈ 6 MB 常驻，换来热路径 O(1) 写。
+static constexpr uint32_t kSlotBlendedPaletteCacheLeast = 65536u;
+static ProducerPaletteTable<BlendedPaletteEntry, kSlotBlendedPaletteCacheLeast>
     s_slotBlendedPaletteCache;
 static std::atomic<uint64_t> s_slotBlendedPaletteWriteSerial{0u};
 
@@ -2418,11 +2436,11 @@ bool CaptureBlendedPaletteSlotRange(uint32_t startSlotIndex,
                                     std::atomic<uint64_t>* overflowCounter,
                                     std::atomic<uint64_t>* unreadableCounter) {
   if (!s_slotBlendedPaletteCache || srcBase == nullptr || rawCount == 0u ||
-      startSlotIndex >= kSlotBlendedPaletteCacheSize)
+      startSlotIndex >= uint32_t(s_slotBlendedPaletteCache.size()))
     return false;
 
   const uint32_t capacityRemaining =
-      kSlotBlendedPaletteCacheSize - startSlotIndex;
+      uint32_t(s_slotBlendedPaletteCache.size()) - startSlotIndex;
   const uint32_t capCount =
       std::min<uint32_t>(rawCount, kRuntimeMatrixBatchMaxCount);
   const uint32_t count = std::min<uint32_t>(capCount, capacityRemaining);
@@ -2532,7 +2550,7 @@ void RecordRenderablePartPaletteBinding(
     void* runtimeModel = nullptr,
     uint64_t ownerEpochWitness = 0u) {
   if (!s_renderablePartPaletteBindings || renderablePart == nullptr ||
-      paletteSlotIndex == 0xFFFFFFFFu || paletteSlotIndex >= 0x3A98u)
+      paletteSlotIndex == 0xFFFFFFFFu || paletteSlotIndex >= dxvk::war3::game::BonePoolReadable())
     return;
 
   const uintptr_t partValue = reinterpret_cast<uintptr_t>(renderablePart);
@@ -2696,7 +2714,7 @@ void CaptureRuntimeGroupPaletteBindings(
     //
     // 因此 FROZEN 段里我们完全可以用 bindings 表上次记录的 slotIndex 去 arena 里
     // 重新取 fresh bytes，刷新 snapshot。视觉上等于"阴影每帧都跟着主模型走"。
-    if (slotIndex == 0xFFFFFFFFu || slotIndex >= 0x3A98u) {
+    if (slotIndex == 0xFFFFFFFFu || slotIndex >= dxvk::war3::game::BonePoolReadable()) {
       const uintptr_t partValue = reinterpret_cast<uintptr_t>(partPtr);
       const size_t bindingSlot =
           (partValue >> 4u) % kRenderablePartPaletteBindingCacheSize;
@@ -2705,7 +2723,7 @@ void CaptureRuntimeGroupPaletteBindings(
           partValue) {
         const uint32_t cachedSlotIndex =
             existingEntry.paletteSlotIndex.load(std::memory_order_relaxed);
-        if (cachedSlotIndex != 0xFFFFFFFFu && cachedSlotIndex < 0x3A98u) {
+        if (cachedSlotIndex != 0xFFFFFFFFu && cachedSlotIndex < dxvk::war3::game::BonePoolReadable()) {
           slotIndex = cachedSlotIndex;
         } else {
           continue;
@@ -2728,7 +2746,7 @@ void CaptureRuntimeGroupPaletteBindings(
 
     const uint8_t* matrixBytes = nullptr;
     if (globalPaletteBuf != 0u && groupCount != 0u &&
-        groupCount <= 0x3A98u - slotIndex) {
+        groupCount <= dxvk::war3::game::BonePoolReadable() - slotIndex) {
       matrixBytes = reinterpret_cast<const uint8_t*>(
           globalPaletteBuf + size_t(slotIndex) * 48u);
     }
@@ -8046,7 +8064,7 @@ void __fastcall Hook_RuntimeMatrixWrite(int nodePtr, int sourceMatrixPtr,
     if (globalPaletteBuf != 0u && outAddr >= globalPaletteBuf) {
       const uint32_t startSlotIndex =
           uint32_t((outAddr - globalPaletteBuf) / 48u);
-      if (startSlotIndex < kSlotBlendedPaletteCacheSize) {
+      if (startSlotIndex < uint32_t(s_slotBlendedPaletteCache.size())) {
         // 从 CGeosetData+0xF0 读 groupCount；nodePtr 非法时走 simple fallback(1)。
         uint32_t groupCount = 0u;
         bool hasGroupCount = false;
@@ -9068,7 +9086,7 @@ bool QueryBlendedPaletteBySlotIndex(uint32_t slotIndex,
   // 每次写只存了 1 个矩阵，需要遍历连续槽位收集整个 geoset 的调色板
   constexpr uint32_t kMaxSlots = 256u;
   for (uint32_t s = slotIndex; s < slotIndex + kMaxSlots; ++s) {
-    if (s >= kSlotBlendedPaletteCacheSize)
+    if (s >= uint32_t(s_slotBlendedPaletteCache.size()))
       break;
     const auto& entry = s_slotBlendedPaletteCache[s];
     if (!entry.valid)
@@ -9122,7 +9140,7 @@ bool ValidateBlendedPaletteBySlotIndexExact(uint32_t slotIndex,
                                             uint32_t expectedFrameTag) {
   if (expectedCount == 0u || expectedCount > 256u)
     return false;
-  if (slotIndex + expectedCount > kSlotBlendedPaletteCacheSize) {
+  if (slotIndex + expectedCount > uint32_t(s_slotBlendedPaletteCache.size())) {
     g_queryBlendedPaletteRejectedSlotOverflowCount.fetch_add(
         1u, std::memory_order_relaxed);
     return false;
@@ -9224,7 +9242,7 @@ bool QueryBlendedPaletteBySlotIndexBestEffort(uint32_t slotIndex,
   outPalette.clear();
   if (expectedCount == 0u || expectedCount > 256u)
     return false;
-  if (slotIndex + expectedCount > kSlotBlendedPaletteCacheSize ||
+  if (slotIndex + expectedCount > uint32_t(s_slotBlendedPaletteCache.size()) ||
       !s_slotBlendedPaletteCache)
     return false;
   outPalette.reserve(expectedCount);
@@ -9264,7 +9282,7 @@ bool QueryBlendedPaletteFrameTagRange(uint32_t slotIndex,
     outMissingCount = expectedCount;
     return false;
   }
-  if (slotIndex + expectedCount > kSlotBlendedPaletteCacheSize ||
+  if (slotIndex + expectedCount > uint32_t(s_slotBlendedPaletteCache.size()) ||
       !s_slotBlendedPaletteCache) {
     outMissingCount = expectedCount;
     return false;
@@ -9321,7 +9339,7 @@ bool QueryRenderablePartPaletteSlot(void* renderablePart,
 
   const uint32_t slotIndex =
       entry.paletteSlotIndex.load(std::memory_order_relaxed);
-  if (slotIndex == 0xFFFFFFFFu || slotIndex >= 0x3A98u) {
+  if (slotIndex == 0xFFFFFFFFu || slotIndex >= dxvk::war3::game::BonePoolReadable()) {
     g_renderablePartPaletteBindingQueryMissCount.fetch_add(
         1u, std::memory_order_relaxed);
     return false;
@@ -11487,6 +11505,16 @@ bool QueryRuntimeParentLink(void* childRuntimeModelPtr,
   out.bucketIndex = it->second.bucketIndex;
   out.lastSeenFrame = it->second.lastSeenFrame;
   return true;
+}
+
+void FitBlendedPaletteToBonePool() {
+  s_slotBlendedPaletteCache.grow(
+      dxvk::war3::game::bonePoolSize.load(std::memory_order_relaxed));
+}
+
+size_t BlendedPaletteBytes(uint32_t bonePoolSize) {
+  return sizeof(BlendedPaletteEntry) *
+         std::max(bonePoolSize, kSlotBlendedPaletteCacheLeast);
 }
 
 void AllocateProducerPaletteTables() {
