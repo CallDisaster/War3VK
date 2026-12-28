@@ -764,6 +764,14 @@ war3_occlusion_view_test = executable('war3_occlusion_view_test', 'war3/platform
   include_directories : [ dxvk_include_path ], install : false)
 test('war3_occlusion_view', war3_occlusion_view_test, timeout : 90)
 
+war3_shadow_range_test = executable('war3_shadow_range_test', 'war3/render/tests/war3_shadow_range_test.cpp',
+  include_directories : [ dxvk_include_path ], install : false)
+test('war3_shadow_range', war3_shadow_range_test, timeout : 30)
+
+war3_caster_selection_test = executable('war3_caster_selection_test', 'war3/platform/tests/war3_caster_selection_test.cpp',
+  include_directories : [ dxvk_include_path ], install : false)
+test('war3_caster_selection', war3_caster_selection_test, timeout : 30)
+
 war3_water_mirror_test = executable('war3_water_mirror_test', 'war3/render/tests/war3_water_mirror_test.cpp',
   include_directories : [ dxvk_include_path ], install : false)
 test('war3_water_mirror', war3_water_mirror_test, timeout : 30)

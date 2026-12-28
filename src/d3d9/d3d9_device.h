@@ -2764,6 +2764,8 @@ private:
     // 读取 xyz。
     Rc<DxvkBuffer> positionBuffer;
     Rc<DxvkResourceAllocation> positionPinnedAllocation;
+    // Vertices, indices or texture coordinates are the game's own ring.
+    bool keepsRing = false;
     std::shared_ptr<War3Stage11SnapshotPage> positionSnapshotPage;
     Rc<war3::memory::SnapshotSlice> positionSnapshotLease;
     VkDeviceSize positionSnapshotOffset = 0u;

@@ -319,7 +319,7 @@ class ShadowSeam(unittest.TestCase):
         self.assertIn("draw.firstVertex = g.vertexDynamic ? 0u : g.startVertex;", geometry)
         # The pool: host-visible chunks of the frame, bounded, never reused.
         pool = self.input[self.input.index("class ShadowCasterPool {"):self.input.index("// ---- casters ----")]
-        self.assertIn("CasterCopyFrameBytes = uint64_t(64) << 20;", self.scene)
+        self.assertIn("CasterCopyFrameBytes = uint64_t(192) << 20;", self.scene)
         self.assertIn("next.append(writes, limit, plan)", pool)
         self.assertIn("uint64_t limit = scene::CasterCopyFrameBytes;", pool)
         self.assertIn("chunkBytes > limit - frameBytes", self.scene)
@@ -363,7 +363,7 @@ class ShadowSeam(unittest.TestCase):
         self.assertIn("if (c.pool.omitted == 1u)", draw)
         self.assertNotIn("WARVK_D3D9_CASTER_BUDGET_TEST_MIB", producer)
         self.assertIn("WARVK_D3D9_CASTER_BUDGET_TEST_MIB", body(self.before_ui, "uint64_t CasterAdmissionLimit()"))
-        self.assertIn("c.pool.wants(sizes, scene::CasterFrameRecordLimit)", draw)
+        self.assertIn("c.pool.wants(sizes, CasterRecords())", draw)
 
     def test_host_trim_and_reuse_have_draw_time_proofs(self):
         prepare = body(self.backend, "D3D9Backend::PreparedDraw D3D9Backend::prepareDraw(")

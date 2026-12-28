@@ -148,6 +148,15 @@ namespace dxvk {
   }
 
   
+  Rc<DxvkResourceAllocation> D3D9CommonBuffer::War3AppendOnlyMapping() const {
+    static const bool s_enabled = env::getEnvVar("WARVK_SHADOW_KEEP_RING") != "0";
+    return s_enabled && (m_desc.Usage & D3DUSAGE_DYNAMIC) != 0u
+        && m_mapMode == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT
+        && !m_needsReadback && !m_war3WrittenInPlace
+      ? m_allocation : nullptr;
+  }
+
+
   D3D9_COMMON_BUFFER_MAP_MODE D3D9CommonBuffer::DetermineMapMode(const D3D9Options* options) const {
     if (m_desc.Pool != D3DPOOL_DEFAULT)
       return D3D9_COMMON_BUFFER_MAP_MODE_BUFFER;

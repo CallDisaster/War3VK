@@ -11,6 +11,7 @@
 #endif
 
 #include <atomic>
+#include <utility>
 
 namespace dxvk {
 
@@ -186,6 +187,20 @@ namespace dxvk {
       if (++m_war3ContentGeneration == 0u)
         m_war3ContentGeneration = 1u;
     }
+    // What the GPU reads for the draws of this moment, for a caster that is
+    // drawn again later in the frame: the mapping itself, when the game only
+    // ever appends to it (NOOVERWRITE) or takes a new one (DISCARD). Null for
+    // a buffer that was once written over; that one has to be copied. See
+    // docs/SHADOW_RANGE_AND_BUDGET.md; WARVK_SHADOW_KEEP_RING=0 copies all.
+    Rc<DxvkResourceAllocation> War3AppendOnlyMapping() const;
+    // Every lock for writing says what it touches. True for the first one
+    // that writes over a part the mapping already gave out.
+    inline bool War3NoteWrite(bool freshMapping, bool noOverwrite,
+                              uint32_t begin, uint32_t end) {
+      const bool appends = freshMapping || (noOverwrite && begin >= m_war3AppendedTo);
+      m_war3AppendedTo = freshMapping ? end : std::max(m_war3AppendedTo, end);
+      return !appends && !std::exchange(m_war3WrittenInPlace, true);
+    }
     inline void War3MarkGpuSkinNativeTracked() noexcept {
       m_war3GpuSkinNativeTracked.store(true, std::memory_order_release);
     }
@@ -329,6 +344,8 @@ namespace dxvk {
     uint64_t                    m_seq = 0ull;
     uint64_t                    m_war3IdentityGeneration = 0ull;
     uint64_t                    m_war3ContentGeneration = 1ull;
+    uint32_t                    m_war3AppendedTo = 0u;
+    bool                        m_war3WrittenInPlace = false;
     std::atomic<uint64_t>       m_war3MapAllocationGeneration{1ull};
     std::atomic<bool>           m_war3GpuSkinNativeTracked{false};
     War3ActiveLock              m_war3ActiveLock;

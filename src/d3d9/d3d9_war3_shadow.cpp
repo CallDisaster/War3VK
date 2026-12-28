@@ -11101,6 +11101,7 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
   if (hasCandidateCsm) {
     m_lastGoodReceiverCamera = effectiveWorldCamera;
     m_hasLastGoodReceiverCamera = true;
+    m_shadowRange.store(newCsm.cascades[newCsm.cascadeCount - 1u].splitFar, std::memory_order_relaxed);
   }
   const bool lastGoodReceiverCameraFresh =
       m_hasLastGoodReceiverCamera && War3WorldCameraIsFreshForFrame(
@@ -11296,6 +11297,28 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
   const bool producerCompleteForFrame =
       input.scene.producerCompleteness.accepts(
           input.frameSerial, input.mapEpoch, input.deviceEpoch);
+  // A frame whose casters are not all here shows no new shadows: say which
+  // limit it met, on every change, and now and then while it lasts.
+  {
+    static bool s_complete = true;
+    static uint32_t s_logs = 0u, s_since = 0u;
+    ++s_since;
+    if (s_logs < 80u && (producerCompleteForFrame != s_complete ||
+                         (!producerCompleteForFrame && s_since >= 600u))) {
+      const auto& c = input.scene.producerCompleteness;
+      Logger::info(str::format("War3Shadow: casters ",
+          producerCompleteForFrame ? "complete again" : "incomplete",
+          " frame=", input.frameSerial, " casters=", input.scene.shadowCasters.size(),
+          " missing=", c.requiredCasterOmissionCount, " sealed=", c.sealed,
+          " position=", c.positionAllocBudgetCount, " uv=", c.uvAllocBudgetCount,
+          " index=", c.indexAllocBudgetCount, " allocation=", c.allocationFailureCount,
+          " bytes=", c.fallbackByteBudgetCount, " arena=", c.arenaAdmissionCount,
+          " freeze=", c.freezeFailureCount, " soft=", c.softPriorityBudgetCount));
+      ++s_logs;
+      s_since = 0u;
+    }
+    s_complete = producerCompleteForFrame;
+  }
   namespace scene = war3::effects::scene;
   const auto& classes = settings->casterClasses;
   const auto& direction = (hasCandidateCsm ? newCsm : m_csmData).lightDirection;

@@ -58,6 +58,7 @@
 #include "war3/memory/war3_current_up_shadow_replay_contract.h"
 #include "war3/memory/war3_exact_index_domain_observer_cache.h"
 #include "war3/memory/war3_shadow_arena.h"
+#include "war3/memory/war3_shadow_arena_stats.h"
 #include "war3/memory/war3_snapshot_pool_stats.h"
 #include "war3/memory/war3_storm_hook.h"
 #include "war3/model/war3_model_hook.h"
@@ -34940,6 +34941,17 @@ HRESULT STDMETHODCALLTYPE D3D9DeviceEx::PresentEx(const RECT *pSourceRect,
   {
     auto phaseScope =
         War3PresentFrameTransitionScope("DrawTimeVbCacheGc");
+    // A ring kept for a part that is no longer drawn is a mapped megabyte. A
+    // moving part's vertices are good for their own frame only, a rigid one's
+    // for eight more.
+    if (m_war3ShadowPersistentFrameSerial % 4u == 0u) {
+      for (auto& [key, entry] : m_war3DrawTimeVBCache) {
+        if (entry.keepsRing &&
+            entry.frameSerial + (entry.isStaticGeometry ? 8u : 1u) <
+                m_war3ShadowPersistentFrameSerial)
+          war3::render::War3ReleaseDrawTimeRing(entry);
+      }
+    }
     if (m_war3ShadowPersistentFrameSerial >=
         m_war3DrawTimeVBCacheLastCleanFrame +
             war3::render::kWar3ShadowDrawTimeVBCacheGcIntervalFrames) {
@@ -36588,6 +36600,18 @@ HRESULT D3D9DeviceEx::LockBuffer(D3D9CommonBuffer *pResource, UINT OffsetToLock,
   const bool directMapping =
       pResource->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT;
   const bool needsReadback = pResource->NeedsReadback();
+
+  if (directMapping && !(Flags & D3DLOCK_READONLY) &&
+      pResource->War3NoteWrite((Flags & D3DLOCK_DISCARD) != 0u,
+          (Flags & D3DLOCK_NOOVERWRITE) != 0u, OffsetToLock,
+          SizeToLock != 0u && SizeToLock <= desc.Size - std::min(OffsetToLock, desc.Size)
+              ? OffsetToLock + SizeToLock : desc.Size)) {
+    static std::atomic<uint32_t> s_logs{0u};
+    if (s_logs.fetch_add(1u, std::memory_order_relaxed) < 8u)
+      Logger::info(str::format("War3Shadow: a dynamic buffer is written over, its casters are copied: size=",
+          desc.Size, " type=", uint32_t(desc.Type), " offset=", OffsetToLock,
+          " bytes=", SizeToLock, " flags=", requestedFlags));
+  }
 
   uint8_t *data = nullptr;
 
@@ -43297,12 +43321,18 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
             currentPositionSourceProof.valid() &&
             posSlice.buffer() != nullptr
                 ? posSlice.buffer()->storage() : nullptr;
+        // A unit's vertices lie in the game's ring, and its uncached indices
+        // do not say which: the copy was the whole ring, 1 MiB a part.
+        const Rc<DxvkResourceAllocation> positionRing =
+            !DynamicSysmemVBOs && posCommon != nullptr
+                ? posCommon->War3AppendOnlyMapping() : nullptr;
         const DxvkResourceBufferInfo directStaticPositionInfo =
             War3PinnedAllocationSliceInfo(
                 directStaticPositionAllocation, posSrcOffset, posBytes);
         const bool directStaticPositionSource =
             directStaticPositionInfo.buffer != VK_NULL_HANDLE;
         const Rc<DxvkResourceAllocation> directUploadPositionAllocation =
+            positionRing != nullptr ? positionRing :
             War3Stage11DirectUploadSourceRuntime() && DynamicSysmemVBOs &&
             currentPositionSourceProof.valid() &&
             m_war3PerDrawUpload.storage != nullptr
@@ -43867,6 +43897,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
         entry.gpuSkinLeaseBacked = false;
         entry.gpuSkinInput = {};
         entry.positionPinnedAllocation = nullptr;
+        entry.keepsRing = false;
         if (!gpuSkinSemanticBacking && replacingGpuSkinLease) {
           war3::render::War3ReleaseDrawTimePositionBacking(entry);
         }
@@ -43954,6 +43985,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
         } else if (directUploadPositionSource) {
           entry.positionBuffer = posSlice.buffer();
           entry.positionPinnedAllocation = directUploadPositionAllocation;
+          entry.keepsRing |= positionRing != nullptr;
           entry.positionInfo = directUploadPositionInfo;
           entry.positionCapacity = 0u;
           entry.positionSnapshotPage.reset();
@@ -44271,6 +44303,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
                       VkDeviceSize(vRangeStart + vRangeCount) *
                           VkDeviceSize(uvStride)) {
                     GenerationBackedStreamProof currentUvSourceProof = {};
+                    Rc<DxvkResourceAllocation> uvRing = nullptr;
                     if (DynamicSysmemVBOs) {
                       currentUvSourceProof = makeUploadVertexStreamProof(
                           uvStream,
@@ -44284,8 +44317,11 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
                       currentUvSourceProof = makeDirectStreamProof(
                           uvCommon, uint64_t(uvSrcOffset), uint64_t(uvBytes),
                           uvStride, uvStride, ShadowStreamKind::Uv);
+                      if (uvCommon != nullptr)
+                        uvRing = uvCommon->War3AppendOnlyMapping();
                     }
                     const Rc<DxvkResourceAllocation> directUploadUvAllocation =
+                        uvRing != nullptr ? uvRing :
                         War3Stage11DirectUploadSourceRuntime() &&
                         DynamicSysmemVBOs && currentUvSourceProof.valid() &&
                         m_war3PerDrawUpload.storage != nullptr
@@ -44298,6 +44334,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
                     if (directUploadUvSource) {
                       entry.uvBuffer = uvSrcSlice.buffer();
                       entry.uvPinnedAllocation = directUploadUvAllocation;
+                      entry.keepsRing |= uvRing != nullptr;
                       entry.uvInfo = directUploadUvInfo;
                       entry.uvCapacity = 0u;
                       entry.uvSnapshotPage.reset();
@@ -44435,7 +44472,11 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
                   directStaticIndexAllocation, idxSrcOffset, idxBytes);
           const bool directStaticIndexSource =
               directStaticIndexInfo.buffer != VK_NULL_HANDLE;
+          const Rc<DxvkResourceAllocation> indexRing =
+              !DynamicSysmemIBO && drawTimeIndexCommon != nullptr
+                  ? drawTimeIndexCommon->War3AppendOnlyMapping() : nullptr;
           const Rc<DxvkResourceAllocation> directUploadIndexAllocation =
+              indexRing != nullptr ? indexRing :
               War3Stage11DirectUploadSourceRuntime() && DynamicSysmemIBO &&
               currentIndexSourceProof.valid() &&
               m_war3PerDrawUpload.ibStorage != nullptr
@@ -44462,6 +44503,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
             } else if (directUploadIndexSource) {
               entry.indexBuffer = drawTimeIndexSlice.buffer();
               entry.indexPinnedAllocation = directUploadIndexAllocation;
+              entry.keepsRing |= indexRing != nullptr;
               entry.indexInfo = directUploadIndexInfo;
               entry.indexCapacity = 0u;
               entry.indexSnapshotPage.reset();
@@ -49769,17 +49811,55 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
     posPinnedAllocation = m_war3PerDrawUpload.storage;
     posInfo = currentUpPinnedPositionInfo;
   }
+  // The game writes its models into a ring of vertices and one of indices.
+  // Copying "the buffer" for every caster copied the whole ring, 1 MiB for
+  // eight vertices: some 250 casters filled the arena and the rest were turned
+  // away, and with one caster missing the frame had no shadows at all. The
+  // ring is only ever appended to or replaced, so the caster keeps this
+  // moment's mapping instead: the very bytes the draw itself reads.
+  const auto keepRing = [&](const D3D9CommonBuffer* common, bool upload,
+                            const DxvkBufferSlice& slice,
+                            Rc<DxvkResourceAllocation>& pinned,
+                            DxvkResourceBufferInfo& info) {
+    if (upload || gpuSkinLegacyBacking || common == nullptr)
+      return false;
+    Rc<DxvkResourceAllocation> ring = common->War3AppendOnlyMapping();
+    const DxvkResourceBufferInfo part =
+        War3PinnedAllocationSliceInfo(ring, slice.offset(), slice.length());
+    if (part.buffer == VK_NULL_HANDLE)
+      return false;
+    pinned = std::move(ring);
+    info = part;
+    return true;
+  };
+  const bool positionRingKept = shouldFreezePosBuffer &&
+      !currentUpReplayConsumed && !exactIndexedFreezeTrimmed &&
+      keepRing(vbCommon, DynamicSysmemVBOs, posSlice, posPinnedAllocation, posInfo);
+  Rc<DxvkResourceAllocation> idxPinnedAllocation;
+  const bool indexRingKept = shouldFreezeIndexBuffer &&
+      !exactIndexedFreezeTrimmed && m_state.indices.ptr() != nullptr &&
+      keepRing(m_state.indices.ptr()->GetCommonBuffer(), DynamicSysmemIBO,
+               idxSlice, idxPinnedAllocation, idxInfo);
+  Rc<DxvkResourceAllocation> uvPinnedAllocation;
+  const bool uvRingKept = s_freezeDynamicShadowBuffers && captureAlphaTest &&
+      resolvedUvBinding == 2u && !uvRequiresStableUploadSource &&
+      !exactIndexedFreezeTrimmed && uvStream < caps::MaxStreams &&
+      m_state.vertexBuffers[uvStream].vertexBuffer.ptr() != nullptr &&
+      keepRing(m_state.vertexBuffers[uvStream].vertexBuffer->GetCommonBuffer(),
+               false, uvSlice, uvPinnedAllocation, uvInfo);
   const bool shouldFreezePosBufferIntoArena =
-      shouldFreezePosBuffer && !currentUpReplayConsumed;
+      shouldFreezePosBuffer && !currentUpReplayConsumed && !positionRingKept;
 
   const uint64_t fallbackPosBudgetBytes =
       shouldFreezePosBufferIntoArena
           ? static_cast<uint64_t>(posBytesNeeded) : 0ull;
   const uint64_t fallbackBlendBudgetBytes =
       shouldFreezeBlendBuffer ? static_cast<uint64_t>(blendBytesNeeded) : 0ull;
-  const uint64_t fallbackUvBudgetBytes = estimateFallbackUvBytes();
+  const uint64_t fallbackUvBudgetBytes =
+      uvRingKept ? 0ull : estimateFallbackUvBytes();
   const uint64_t fallbackIndexBudgetBytes =
-      shouldFreezeIndexBuffer ? static_cast<uint64_t>(idxBytesNeeded) : 0ull;
+      shouldFreezeIndexBuffer && !indexRingKept
+          ? static_cast<uint64_t>(idxBytesNeeded) : 0ull;
 
   shadowCaptureBoundsTiming.enter(War3ShadowCaptureBoundsPhase::ObjectBounds);
   float estimatedBoundsRadius = 0.0f;
@@ -49969,6 +50049,9 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
   }
 
   shadowCaptureBoundsTiming.enter(War3ShadowCaptureBoundsPhase::CoarseCull);
+  // With a raised camera the shadows reach further than the setting says.
+  const float shadowRangeNow = std::max({captureSettings.shadows.csm.maxDistance,
+      m_shadowReceiverPass != nullptr ? m_shadowReceiverPass->shadowRange() : 0.0f, 0.0f});
   float estimatedViewDepth = 0.0f;
   if (m_war3Scene.worldCamera.valid && estimatedBoundsRadius > 0.0f) {
     const Vector4 viewPos =
@@ -49979,8 +50062,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
   if constexpr (dxvk::war3::internal::kShadowCaptureCoarseCullEnabled) {
     if (m_war3Scene.worldCamera.valid && estimatedBoundsRadius > 0.0f &&
         !terrainCaster) {
-      const float shadowMaxDistance =
-          std::max(captureSettings.shadows.csm.maxDistance, 0.0f);
+      const float shadowMaxDistance = shadowRangeNow;
       const bool decorationLike =
           terrainDoodadCaster || tag == War3BatchTag::Decorations ||
           execTag == War3BatchTag::Decorations ||
@@ -50054,8 +50136,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
   budgetCandidate.vertexCount = indexed ? NumVertices : CountVal;
   budgetCandidate.indexCount = indexed ? CountVal : 0u;
   budgetCandidate.viewDepth = estimatedViewDepth;
-  budgetCandidate.shadowMaxDistance =
-      std::max(captureSettings.shadows.csm.maxDistance, 0.0f);
+  budgetCandidate.shadowMaxDistance = shadowRangeNow;
   budgetCandidate.boundsRadius = estimatedBoundsRadius;
 
   const bool overWorldFreezeCountCap =
@@ -50132,6 +50213,20 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
   }
 
   if (budgetDecision.skipCaster) {
+    static uint64_t s_loggedFrame = 0u;
+    static uint32_t s_budgetLogs = 0u;
+    if (s_budgetLogs < 40u && s_loggedFrame + 120u < m_war3ShadowPersistentFrameSerial) {
+      s_loggedFrame = m_war3ShadowPersistentFrameSerial;
+      ++s_budgetLogs;
+      const auto memory = dxvk::war3::memory::ShadowArena_QueryMemoryStats();
+      Logger::info(str::format("War3Shadow: no room for a caster, used=", arenaUsedBytes,
+          " remaining=", arenaRemainingBytes, " position=", budgetPolicy.posBytes,
+          " index=", budgetPolicy.indexBytes, " uv=", budgetPolicy.uvBytes,
+          " vertices=", budgetCandidate.vertexCount, " indices=", budgetCandidate.indexCount,
+          " casters=", m_war3Scene.shadowCasters.size(),
+          " resident=", memory.residentBytes, "/", memory.residentLimitBytes,
+          " gpu=", memory.allocatedBytes, "/", memory.budgetBytes));
+    }
     if (!requestedBundleFitsHardBudget)
       m_war3Scene.shadowStats.skippedFreezeBudget++;
     else
@@ -50501,7 +50596,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
   }
 
   const bool freezeSeparateUv = captureAlphaTest && resolvedUvBinding == 2u &&
-      uvAlloc != nullptr && s_freezeDynamicShadowBuffers &&
+      uvAlloc != nullptr && s_freezeDynamicShadowBuffers && !uvRingKept &&
       (uvDynamic || forceFreezeUnitLikeGeometry ||
        forceFreezeFallbackWorldGeometry);
   if (freezeSeparateUv) {
@@ -50534,7 +50629,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
         uvAlloc, uvInfo);
   }
 
-  if (shouldFreezeIndexBuffer) {
+  if (shouldFreezeIndexBuffer && !indexRingKept) {
     const bool currentUpStable = !exactIndexedFreezeRebased &&
         !coherentRealIndexRangeSnapshot &&
         DynamicSysmemIBO && m_war3PerDrawUpload.ibValid;
@@ -50801,6 +50896,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
 
   if (indexed) {
     draw.indexStorage = std::move(idxAlloc);
+    draw.indexPinnedAllocation = std::move(idxPinnedAllocation);
     draw.indexInfo = idxInfo;
     draw.indexType = indexType;
     draw.indexCount = CountVal;
@@ -50863,6 +50959,7 @@ void D3D9DeviceEx::War3TryCaptureShadowCaster(
     // 保留精确捕获的 stream；consumer 通过上面的 0/1/2 vertex-input
     // 合同完成绑定。
     draw.uvStorage = std::move(uvAlloc);
+    draw.uvPinnedAllocation = std::move(uvPinnedAllocation);
     draw.uvInfo = uvInfo;
     draw.diffuseTexture = std::move(diffuseTexView);
 

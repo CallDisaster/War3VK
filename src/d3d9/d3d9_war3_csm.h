@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d3d9_war3_scene.h"
+#include "war3/render/war3_shadow_range.h"
 
 #include "../util/util_vector.h"
 
@@ -155,6 +156,11 @@ namespace dxvk {
         mutable std::array<float, 8> m_obliqueExtent = { };
         mutable float    m_obliqueGroundHint = 0.0f;
         mutable uint64_t m_obliqueGroundHintSerial = 0;
+        // The range grows with a raised camera (war3_shadow_range.h;
+        // WARVK_SHADOW_RANGE_FOLLOW=0 keeps the setting).
+        float followedRange(const War3WorldCameraState& camera, const Matrix4& invProj,
+                            const Matrix4& invView, float base) const;
+        mutable war3::render::ShadowRangeSteps m_rangeSteps;
         // 稳定光空间基底（跨帧连续化，避免太阳高角度附近的 roll 抖动/翻转）。
         mutable bool    m_lightBasisInitialized = false;
         mutable Vector4 m_prevLightRight        = Vector4(1.0f, 0.0f, 0.0f, 0.0f);

@@ -53,6 +53,7 @@ enum class CasterSkip : uint32_t {
   Marker,            // a small anonymous marker below the ground
   Budget,            // the caster record count cap is used up
   FrontRefused,
+  Small,             // too many casters: one of the smallest on the screen
   Count,
 };
 
@@ -66,6 +67,7 @@ struct CasterFrameCounts {
   uint32_t withHandle = 0, unitsWithHandle = 0, outlineMatched = 0;
   uint32_t demandCasters = 0, admittedBytes = 0;
   uint64_t demandBytes = 0; // full declared demand, in pool chunks
+  uint32_t small = 0; // left out for being small on the screen, when there were too many
 };
 
 struct CasterStatus {

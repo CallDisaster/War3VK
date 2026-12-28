@@ -344,10 +344,11 @@ constexpr uint32_t WaterSurfacePart = 0xFFFFFFFFu;
 
 // What an executor may copy of one frame's casters out of dynamic buffers, and
 // the chunks it copies into. Only the host knows which slices are reused.
-// The producer counts declared demand and caps the number of records.
-constexpr uint64_t CasterCopyFrameBytes = uint64_t(64) << 20;
+// The producer counts declared demand and, near either limit, leaves out the
+// casters that are smallest on the screen (platform/war3_caster_selection.h).
+constexpr uint64_t CasterCopyFrameBytes = uint64_t(192) << 20;
 constexpr uint64_t CasterCopyChunkBytes = uint64_t(1) << 20;
-constexpr uint32_t CasterFrameRecordLimit = 8192;
+constexpr uint32_t CasterFrameRecordLimit = 16384;
 
 inline constexpr uint32_t CasterVertexStride(bool alpha) { return alpha ? 20u : 12u; }
 

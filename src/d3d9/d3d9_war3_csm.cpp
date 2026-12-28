@@ -213,6 +213,42 @@ War3CsmCalculator::selectStableWorldUp(const War3WorldCameraState &camera,
   return up;
 }
 
+float War3CsmCalculator::followedRange(const War3WorldCameraState &camera,
+                                       const Matrix4 &invProj,
+                                       const Matrix4 &invView,
+                                       float base) const {
+  static const bool s_follow = env::getEnvVar("WARVK_SHADOW_RANGE_FOLLOW") != "0";
+  // The last measured ground, however old: without one there is no telling how
+  // high the camera is, and the setting stands.
+  if (!s_follow || m_obliqueGroundHintSerial == 0u)
+    return base;
+  // The four edges of the picture at view depth 1, turned into the world.
+  war3::render::ShadowRangeView view;
+  view.edgeZ = -(std::numeric_limits<float>::max)();
+  for (const float x : {-1.0f, 1.0f})
+    for (const float y : {-1.0f, 1.0f}) {
+      const Vector4 p = invProj * Vector4(x, y, 1.0f, 1.0f);
+      const float depth = std::abs(p.z);
+      if (!(depth > 0.0f))
+        return base;
+      const Vector4 d = invView * Vector4(p.x / depth, p.y / depth, p.z / depth, 0.0f);
+      view.edgeZ = (std::max)(view.edgeZ, d.z);
+      view.forwardZ += 0.25f * d.z;
+    }
+  view.eyeZ = invView[3].z;
+  view.ground = m_obliqueGroundHint;
+  const float range = m_rangeSteps.follow(war3::render::ShadowRangeNeeded(view, base), base);
+  static float s_logged = 0.0f;
+  static uint32_t s_logs = 0u;
+  if (range != s_logged && s_logs < 64u) {
+    s_logged = range;
+    ++s_logs;
+    Logger::info(str::format("War3CSM: shadow range ", range, " (setting ", base,
+        ") eye ", view.eyeZ - view.ground, " above the ground, frame=", camera.frameSerial));
+  }
+  return range;
+}
+
 War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
                                        const Vector4 &lightDirWorld,
                                        const War3CsmConfig &config) const {
@@ -231,8 +267,11 @@ War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
     return out;
   }
 
-  const float maxFar =
-      (std::min)(camFar, (std::max)(config.maxDistance, camNear + 1.0f));
+  const Matrix4 invProj = inverse(camera.proj);
+  const Matrix4 invView = inverse(camera.view);
+
+  const float maxFar = (std::min)(camFar, (std::max)(
+      followedRange(camera, invProj, invView, config.maxDistance), camNear + 1.0f));
   const float lambda = fclamp(config.splitLambda, 0.0f, 1.0f);
 
   std::array<float, 5> splits = {};
@@ -243,9 +282,6 @@ War3CsmData War3CsmCalculator::Compute(const War3WorldCameraState &camera,
     const float uniSplit = camNear + (maxFar - camNear) * p;
     splits[i] = uniSplit + (logSplit - uniSplit) * lambda;
   }
-
-  const Matrix4 invProj = inverse(camera.proj);
-  const Matrix4 invView = inverse(camera.view);
 
   // NDC corners for far plane (z=1). Y-up, X-right.
   const std::array<Vector4, 4> ndcCorners = {

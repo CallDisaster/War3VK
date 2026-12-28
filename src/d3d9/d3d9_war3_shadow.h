@@ -314,6 +314,9 @@ namespace dxvk {
 
         War3InsertionPoint Point() const override { return War3InsertionPoint::BeforeUi; }
         void Run(const Rc<DxvkCommandList>& ctx, const War3PipelineInput& input) override;
+        // How far the shadows of the last frame reached; 0 before the first.
+        // The capture in process asks from another thread.
+        float shadowRange() const { return m_shadowRange.load(std::memory_order_relaxed); }
         // Invalidates ownership/publication only. Allocated 4096 CSM, TAA and
         // point-shadow images remain cached and may be reused by the new map
         // after fresh content has been rendered.
@@ -929,6 +932,7 @@ namespace dxvk {
         War3CsmConfig m_csmConfig;
         War3CsmCalculator m_csm;
         War3CsmData m_csmData;
+        std::atomic<float> m_shadowRange{0.0f};
         bool m_hasCompleteShadowMap = false;
         bool m_replayValidationFailedThisFrame = false;
         bool m_workloadGovernorRejectedThisFrame = false;

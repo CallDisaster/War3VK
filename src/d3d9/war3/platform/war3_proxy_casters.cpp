@@ -2,6 +2,7 @@
 
 #include "war3_proxy_casters.h"
 
+#include "war3_caster_selection.h"
 #include "war3_proxy_mode.h"
 #include "../core/war3_internal_test_config.h"
 #include "../core/war3_memory.h"
@@ -53,6 +54,10 @@ struct State {
   uint64_t signature = 0;
   uint64_t frame = 0;
   scene::CasterPoolMirror pool;
+  CasterSelection selection;
+  bool selecting = false; // the last frame came near the limit
+  uint64_t eyeFrame = 0;
+  std::array<float, 3> eye{};
   CasterStatus status;
   CasterFrameCounts frameCounts;
   std::array<uint32_t, ClassCount> logged{};
@@ -160,6 +165,50 @@ float RadiusOfKind(uint8_t kind) {
     case ObjectKind::Effect: return 900.0f;
     default: return 0.0f;
   }
+}
+
+// How many casters a frame may have. WARVK_CASTER_LIMIT_TEST=<records> makes
+// it less, to see a crowded frame without a crowd.
+uint32_t CasterRecords() {
+  static const uint32_t limit = [] {
+    const int wanted = std::atoi(env::getEnvVar("WARVK_CASTER_LIMIT_TEST").c_str());
+    return wanted > 0 ? std::min(uint32_t(wanted), scene::CasterFrameRecordLimit) : scene::CasterFrameRecordLimit;
+  }();
+  return limit;
+}
+
+// Where a world object stands: units are drawn with their vertices in world
+// space, and only the game's sprite says where. Position at +0xC0 of the
+// sprite (Game.dll 1.27a). Read once per object and frame, like the blocker.
+bool PlaceOfObject(void* sprite, std::array<float, 3>& place) {
+  if (sprite == nullptr)
+    return false;
+  struct Memo { void* sprite; uint64_t frame; bool known; std::array<float, 3> place; };
+  static std::array<Memo, 1024> memo{};
+  const auto address = reinterpret_cast<uintptr_t>(sprite);
+  Memo& slot = memo[((address >> 4) ^ (address >> 14)) & (memo.size() - 1u)];
+  if (slot.sprite != sprite || slot.frame != c.frame) {
+    slot = Memo{sprite, c.frame, false, {}};
+    slot.known = SafeCopy(slot.place.data(), static_cast<const uint8_t*>(sprite) + 0xC0u, sizeof(slot.place));
+    for (float v : slot.place)
+      slot.known &= std::isfinite(v) && std::abs(v) < 65536.0f;
+    slot.known &= slot.place[0] != 0.0f || slot.place[1] != 0.0f;
+  }
+  place = slot.place;
+  return slot.known;
+}
+
+float DistanceFromEye(IDirect3DDevice9* device, const std::array<float, 3>& place) {
+  if (c.eyeFrame != c.frame) {
+    c.eyeFrame = c.frame;
+    D3DMATRIX v = {};
+    if (SUCCEEDED(device->GetTransform(D3DTS_VIEW, &v)))
+      c.eye = { -(v._41 * v._11 + v._42 * v._12 + v._43 * v._13),
+                -(v._41 * v._21 + v._42 * v._22 + v._43 * v._23),
+                -(v._41 * v._31 + v._42 * v._32 + v._43 * v._33) };
+  }
+  const float x = place[0] - c.eye[0], y = place[1] - c.eye[1], z = place[2] - c.eye[2];
+  return std::max(std::sqrt(x * x + y * y + z * z), 1.0f);
 }
 
 // The game object behind a world-object draw. Game.dll 1.27a keeps, per render
@@ -418,7 +467,7 @@ HRESULT SendWater(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   std::memcpy(record.world.data(), &world, sizeof(world));
   const auto sizes = scene::CasterCopySizes::forDraw(vertexDynamic ? facts.numVertices : 0u, false,
       indexDynamic ? facts.primitiveCount * 3u : 0u, 2u);
-  if (!c.pool.wants(sizes, scene::CasterFrameRecordLimit)) {
+  if (!c.pool.wants(sizes, CasterRecords())) {
     Skip(CasterSkip::Budget);
     if (c.pool.omitted == 1u)
       ++c.status.omittedFrames;
@@ -633,6 +682,7 @@ void CastersBeginFrame(const War3RenderSettings& settings) {
   c.sent = c.dynamicCasters = 0u;
   c.signature = 0u;
   c.pool = {};
+  c.selection.beginFrame();
   c.classes = settings.casterClasses;
   c.objectClasses = false;
   for (const auto& cls : c.classes)
@@ -997,30 +1047,6 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
     Skip(CasterSkip::FrontRefused);
     return S_FALSE;
   }
-  // A declared span may include unused vertices. Await the actual indexed draw.
-  if (failedVertexUpload) {
-    upload.before = c;
-    upload.provisional = true;
-  }
-  if (!c.pool.wants(sizes, scene::CasterFrameRecordLimit)) {
-    Skip(CasterSkip::Budget);
-    if (c.pool.omitted == 1u)
-      ++c.status.omittedFrames;
-    return S_FALSE;
-  }
-
-  record.category = uint32_t(category);
-  record.batchTag = int32_t(execTag != War3BatchTag::Unknown ? execTag : tag);
-  record.stage = stage < -1 || stage > 255 ? -1 : stage;
-  record.batchHandle = batchHandle;
-  record.rawcode = rawcode;
-  record.objectHandle = semantic.jHandle != 0u ? semantic.jHandle
-                      : batchHandle != 0u ? batchHandle : widgetHandle;
-  record.objectKind = kind;
-  record.flags = scene::ShadowCasterFlag::DepthTest |
-                 (alphaBlend ? scene::ShadowCasterFlag::AlphaBlend : 0u) |
-                 (depthWrite ? scene::ShadowCasterFlag::DepthWrite : 0u) |
-                 (unitProven ? scene::ShadowCasterFlag::UnitIdentityProven : 0u);
   // Bounds as the capture gives them: a sphere of the object's class around
   // the origin of its world matrix. Terrain, and an object whose vertices are
   // already in world space (an identity matrix says nothing about where it
@@ -1042,6 +1068,47 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
     }
   }
 
+  const CasterClass casterClass = terrainS1 || (terrainTile && !terrainDoodad) ? ClassTerrain
+                                : stage10Doodad ? ClassDoodad
+                                : (unitProven || stage == 11) ? ClassUnit : ClassWorldObject;
+  // Too many casters for a frame: the smallest on the screen go first. Not the
+  // ground, not what the outline is drawn from, and not what has no place.
+  if (c.selecting) {
+    std::array<float, 3> place{world._41, world._42, world._43};
+    const bool stays = casterClass == ClassTerrain ||
+        (!placed && !PlaceOfObject(semantic.worldObjectEntry, place)) ||
+        (c.outlineWanted && batchHandle != 0u && War3RenderState::IsOutlineHandle(batchHandle));
+    const float radius = record.boundsRadius > 0.0f ? record.boundsRadius : 300.0f;
+    if (!c.selection.keeps(stays ? 0.0f : radius / DistanceFromEye(device, place), sizes.vertex + sizes.index)) {
+      Skip(CasterSkip::Small);
+      ++c.frameCounts.small;
+      return S_FALSE;
+    }
+  }
+  // A declared span may include unused vertices. Await the actual indexed draw.
+  if (failedVertexUpload) {
+    upload.before = c;
+    upload.provisional = true;
+  }
+  if (!c.pool.wants(sizes, CasterRecords())) {
+    Skip(CasterSkip::Budget);
+    if (c.pool.omitted == 1u)
+      ++c.status.omittedFrames;
+    return S_FALSE;
+  }
+
+  record.category = uint32_t(category);
+  record.batchTag = int32_t(execTag != War3BatchTag::Unknown ? execTag : tag);
+  record.stage = stage < -1 || stage > 255 ? -1 : stage;
+  record.batchHandle = batchHandle;
+  record.rawcode = rawcode;
+  record.objectHandle = semantic.jHandle != 0u ? semantic.jHandle
+                      : batchHandle != 0u ? batchHandle : widgetHandle;
+  record.objectKind = kind;
+  record.flags = scene::ShadowCasterFlag::DepthTest |
+                 (alphaBlend ? scene::ShadowCasterFlag::AlphaBlend : 0u) |
+                 (depthWrite ? scene::ShadowCasterFlag::DepthWrite : 0u) |
+                 (unitProven ? scene::ShadowCasterFlag::UnitIdentityProven : 0u);
   HRESULT hr = AnnotateNextDraw(scene::ShadowCasterSchema, scene::EncodeShadowCaster(record).data(),
                                 scene::ShadowCasterBytes);
   if (FAILED(hr)) {
@@ -1052,9 +1119,6 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   ++c.sent;
   ++c.status.sent;
   c.status.dynamicBytes += (vertexDynamic ? uint64_t(facts.numVertices) * stride : 0u) + sizes.index;
-  const CasterClass casterClass = terrainS1 || (terrainTile && !terrainDoodad) ? ClassTerrain
-                                : stage10Doodad ? ClassDoodad
-                                : (unitProven || stage == 11) ? ClassUnit : ClassWorldObject;
   ++(casterClass == ClassTerrain ? c.status.terrain : casterClass == ClassDoodad ? c.status.doodads
      : casterClass == ClassUnit ? c.status.units : c.status.worldObjects);
   // Counting only: the share of casters an outline could match at all, and
@@ -1117,6 +1181,22 @@ HRESULT CastersDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
 
 CasterFrameAccount CastersFrameAccount() {
   // The frame's casters are complete: its ShadowFrame record closes them.
+  if (c.selecting) {
+    const float before = c.selection.smallest();
+    c.selection.endFrame(CasterRecords(), scene::CasterCopyFrameBytes);
+    static uint32_t logs = 0u;
+    if (c.selection.smallest() != before && logs < 40u) {
+      ++logs;
+      Logger::info(str::format("WarVK proxy mode: casters given up below size=", c.selection.smallest(),
+                               " (radius over distance) kept=", c.pool.casters, " left out=", c.frameCounts.small,
+                               " omitted=", c.pool.omitted, " frame=", c.frame));
+    }
+  }
+  const bool crowded = c.pool.casters > CasterRecords() / 2u ||
+                       c.pool.demand.frameBytes > scene::CasterCopyFrameBytes / 2u;
+  if (c.selecting && !crowded && c.selection.smallest() == 0.0f)
+    c.selection.reset();
+  c.selecting = crowded || c.selection.smallest() > 0.0f;
   c.status.lastFrame = CastersCurrentCounts();
   CasterFrameAccount account;
   account.casters = c.sent;

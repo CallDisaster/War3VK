@@ -149,4 +149,22 @@ private:
   bool m_committed = false;
 };
 
+// Give the game's ring back (see positionPinnedAllocation). What the entry
+// owns as a copy stays; without its vertices it is not drawn until the next
+// capture, which costs nothing but another reference.
+template<typename Entry>
+void War3ReleaseDrawTimeRing(Entry& entry) noexcept {
+  if (entry.positionPinnedAllocation != nullptr)
+    War3ReleaseDrawTimePositionBacking(entry);
+  if (entry.uvPinnedAllocation != nullptr)
+    War3ReleaseDrawTimeUvBacking(entry);
+  if (entry.indexPinnedAllocation != nullptr) {
+    entry.indexBuffer = nullptr;
+    entry.indexPinnedAllocation = nullptr;
+    entry.indexInfo = {};
+  }
+  entry.captureComplete = false;
+  entry.keepsRing = false;
+}
+
 } // namespace dxvk::war3::render
