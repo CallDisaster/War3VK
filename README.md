@@ -1,10 +1,17 @@
-# WarVK 1.31.02
+# WarVK 1.31.03
 
 [简体中文](README_CN.md) · [Changelog](CHANGELOG.md) · [Map-author API](WarVK/README.md) · [Downloads](https://github.com/CallDisaster/War3VK/releases/latest)
 
 WarVK enhances **Warcraft III 1.27a (32-bit)** using a DXVK-derived D3D9-to-Vulkan backend. It adds directional/point shadows, volumetric lighting, local fog, post-processing, diagnostics and a bounded JASS API, without changing map gameplay. Since 1.30 the Vulkan renderer runs in a separate 64-bit process by default, which gives the game's own 32-bit address space about 500 MiB back.
 
-## Changes in 1.31.02
+## Changes in 1.31.03
+
+- **Models no longer tear when there are very many units.** 1.27a keeps the bones of everything in a frame in one ring of 30,000 matrices; about 680 footmen in view fill it, and black spikes cross the screen while units go missing. It now holds 60,000, in both the single-process and the 64-bit mode.
+- **Models are mirrored in the water (64-bit rendering, on by default on discrete GPUs).** Ships, units, flyers, buildings and the trees on the bank. The 模型倒影 slider under 水面 in the Ctrl+F1 panel sets how much, 0 switches it off (`Water.ModelReflection` in `settings.ini`).
+- **A dial for the water's flow (64-bit rendering).** In the same place: drag it to where the water should flow, farther out for faster.
+- **Large geosets in the single-process mode.** The 1.31.00 notes said geosets over 16,384 vertices draw there too, but only the 64-bit mode was connected; now both are. See the [changelog](CHANGELOG.md).
+
+### Earlier in 1.31.02
 
 - **Shadows default to PCF again (sharp edges).** For soft shadows choose "PCSS（软阴影）" under 阴影方案 in the Ctrl+F1 panel, then set how soft with the new 软阴影程度 slider (`Shadows.Pcss=1` and `Shadows.PcssSoftness` in `settings.ini`; 1.00 looks as in 1.31.01).
 - **No more freeze when the GPU device is lost.** Under 64-bit rendering a graphics driver failure now shows the "渲染进程已停止" dialog and closes the game instead of leaving it frozen; the report names the GPU, driver, version and the failure, and a copy goes into the run's log folder. See the [changelog](CHANGELOG.md).
@@ -134,7 +141,7 @@ The old path did not "wait a fixed 5 ms per frame"; reading back the back buffer
 - Only verified executable/Game.dll signatures are supported; unknown layouts are not guessed.
 
 1. Fully exit Warcraft III and the editor; back up any existing `d3d9.dll` separately.
-2. Extract all of **WarVK-1.31.02-win32.zip** into the folder of `war3.exe`: `d3d9.dll` and the `WarVK` folder (with `x64` inside) should sit right beside `war3.exe`.
+2. Extract all of **WarVK-1.31.03-win32.zip** into the folder of `war3.exe`: `d3d9.dll` and the `WarVK` folder (with `x64` inside) should sit right beside `war3.exe`.
 3. Start normally. `warvk-d3d9-host.exe` under Task Manager's Details means 64-bit rendering is on; each start's logs are in `WarVK\logs`.
 4. Press **Ctrl+F1** for settings and Render Stats. Normal optimizations do not require recording.
 
@@ -172,7 +179,7 @@ Fully exit before restoring the backed-up DLL. To stop using 64-bit rendering fo
 
 ## Development / licensing
 
-Product/JAPI display: **1.31.02**; subsequent fixes retain the 1.31 numbering series. External Shader API remains **1.2.0**, JASS wire remains **warvk:v1**; existing scripts do not need an ABI migration.
+Product/JAPI display: **1.31.03**; subsequent fixes retain the 1.31 numbering series. External Shader API remains **1.2.0**, JASS wire remains **warvk:v1**; existing scripts do not need an ABI migration.
 
 Runtime code: `src/d3d9/`; Warcraft integration: `src/d3d9/war3/`; shaders: `subprojects/war3fx/`; author integration: `WarVK/`; tests: `AutoTest/`. Use pinned dependencies and explicit release options, not an old diagnostic build directory. See [release scope](docs/RELEASE_1.30.00.md).
 

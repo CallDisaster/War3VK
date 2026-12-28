@@ -1833,7 +1833,7 @@ JassCommandBridgeSelfTestResult RunJassCommandBridgeSelfTest(bool displayText) {
   }
   result.publicV1Ok =
       result.publicProtocolVersion == 1 &&
-      result.publicVersionText.find("WarVK JAPI 1.31.02") !=
+      result.publicVersionText.find("WarVK JAPI 1.31.03") !=
           std::string::npos;
 
   if (displayText) {
