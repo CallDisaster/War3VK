@@ -613,14 +613,18 @@ vec3 traceWaterReflection(vec3 ray, vec3 sky) {
     return sky;
 }
 
-// The models above the water, drawn mirrored at its level by the same camera
+// What stands above the water, drawn mirrored at its level by the same camera
 // (water_mirror.h): the picture's own pixel is the reflection. Colour is
-// premultiplied, alpha what the models leave of the water.
+// premultiplied, alpha what it leaves of the water. The picture is half the
+// size of the screen: four taps take the steps off the edge of a cliff.
 vec4 mirroredModels(vec2 slope) {
     vec2 screen = (vec4(slope, 0, 0) * water.view).xy * vec2(1, -1);
     vec2 size = vec2(textureSize(SNAP(waterMirror), 0));
     vec2 at = 0.5 * (gl_FragCoord.xy + screen * (water.viewport.w / 1080.0) * MirrorWaves);
-    return textureLod(SNAP(waterMirror), clamp(at, vec2(0.5), size - 0.5) / size, 0.0);
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < 4; ++i)
+        sum += textureLod(SNAP(waterMirror), clamp(at + vec2(i & 1, i >> 1) - 0.5, vec2(0.5), size - 0.5) / size, 0.0);
+    return 0.25 * sum;
 }
 
 void main() {

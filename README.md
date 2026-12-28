@@ -7,7 +7,7 @@ WarVK enhances **Warcraft III 1.27a (32-bit)** using a DXVK-derived D3D9-to-Vulk
 ## Changes in 1.31.03
 
 - **Models no longer tear when there are very many units.** 1.27a keeps the bones of everything in a frame in one ring of 30,000 matrices; about 680 footmen in view fill it, and black spikes cross the screen while units go missing. It now holds 60,000, in both the single-process and the 64-bit mode.
-- **Models are mirrored in the water (64-bit rendering, on by default on discrete GPUs).** Ships, units, flyers, buildings and the trees on the bank. The 模型倒影 slider under 水面 in the Ctrl+F1 panel sets how much, 0 switches it off (`Water.ModelReflection` in `settings.ini`).
+- **Models are mirrored in the water (64-bit rendering, on by default on discrete GPUs).** Ships, units, flyers, buildings, the trees on the bank and the cliffs. The 模型倒影 slider under 水面 in the Ctrl+F1 panel sets how much, 0 switches it off (`Water.ModelReflection` in `settings.ini`).
 - **A dial for the water's flow (64-bit rendering).** In the same place: drag it to where the water should flow, farther out for faster.
 - **Large geosets in the single-process mode.** The 1.31.00 notes said geosets over 16,384 vertices draw there too, but only the 64-bit mode was connected; now both are. See the [changelog](CHANGELOG.md).
 

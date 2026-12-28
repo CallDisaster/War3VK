@@ -5,7 +5,8 @@ Shader API 1.2.0、JASS wire `warvk:v1` 不变，现有地图脚本不用改。
 
 ## 新功能
 
-- **水里的模型倒影（64 位渲染）。** 船、单位、飞行单位、建筑、岸边的树都会照进水里，随波纹轻轻晃动。Ctrl+F1 面板
+- **水里的模型倒影（64 位渲染）。** 船、单位、飞行单位、建筑、岸边的树和悬崖都会照进水里，随波纹轻轻晃动，
+  崖后面的东西会被悬崖的倒影挡住。Ctrl+F1 面板
   “水面”里的“模型倒影”滑块调强弱（0～1，默认 0.50，0 关闭；`settings.ini` 里是 `Water.ModelReflection`）。独立显卡
   默认有，要开着阴影。倒影按画面里面积最大的那一层水面算，镜头移到另一层水面时先淡出再淡入；火焰、光环、烟不进倒影。
 - **水流圆盘（64 位渲染）。** Ctrl+F1 面板“水面”里多了一个圆盘：从圆心往外拖，指向哪边水就往哪边流，离圆心越远流得
@@ -44,7 +45,7 @@ Windows 10/11。用过 `WarVK_LockD3D9.cmd` 的，更新前先运行 `WarVK_Unlo
 ---
 
 WarVK 1.31.03: models no longer tear when very many units are in view (the game's ring of 30,000 bone matrices per
-frame now holds 60,000, in both the single-process and the 64-bit mode); ships, units, flyers, buildings and trees are
+frame now holds 60,000, in both the single-process and the 64-bit mode); ships, units, flyers, buildings, trees and cliffs are
 mirrored in the water (64-bit rendering, on by default on discrete GPUs, the 模型倒影 slider under 水面 in the Ctrl+F1
 panel, `Water.ModelReflection`); a dial there sets which way and how fast the water flows (`Water.FlowDirection`,
 `Water.WaveSpeed`); geosets over 16,384 vertices now also draw in the single-process mode. Shader API 1.2.0 and the

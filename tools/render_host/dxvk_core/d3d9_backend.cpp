@@ -2224,6 +2224,7 @@ struct D3D9Backend::MirrorPass : WaterMirror {
     d9::EffectsState effects;
     d9::SamplerState sampler;
     std::array<d9::SamplerState,d9::AdditionalTextureStages> additional;
+    bool ground;
   };
   // A bound on the time a frame can spend here (a busy shore has about 100);
   // the models drawn after it have no reflection.
@@ -2539,7 +2540,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
     if (state.gameSkybox) { owner.gameSky->skippedDraw(); return; }
     if (previous && previous->gameSkybox) previous=nullptr;
   }
-  const bool mirrored = winding == CameraWinding::Mirrored;
+  const bool mirrored = winding == CameraWinding::Mirrored || winding == CameraWinding::MirroredGround;
   const auto& vb = owner.at(owner.buffers, state.vertexBuffer);
   const auto* vs = state.vertexShader?&owner.at(owner.vertexShaders,state.vertexShader):nullptr;
   const auto* ps = state.pixelShader?&owner.at(owner.pixelShaders,state.pixelShader):nullptr;
@@ -2593,7 +2594,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
   for(uint32_t i=0;i<state.additionalTextures.size();++i)
     if(state.additionalTextures[i])textureMask|=1u<<(i+1);
   spec.set<SpecSamplerNull>(0xffffu^textureMask);
-  if(mirrored)spec.set<SpecClipPlaneCount>(1u); // nothing below the water
+  if(mirrored)spec.set<SpecClipPlaneCount>(winding==CameraWinding::MirroredGround?2u:1u); // nothing below the water
   if(!ps)UpdateFixedFunctionSpecialization(spec,prepared.fixedPS,
       fixed->render[d9::FFIndex(d9::FFRenderStates,D3DRS_SPECULARENABLE)]);
   if(spec.data!=owner.specialization.data) {
@@ -2799,7 +2800,7 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
 }
 
 void D3D9Backend::keepForMirror(const DrawState& state, const PreparedDraw& prepared,
-    const d9::FixedFunctionState& fixed, const CasterIndexSpan& span) {
+    const d9::FixedFunctionState& fixed, const CasterIndexSpan& span, bool ground) {
   Owner& owner = *m_owner;
   if (!owner.mirror)
     return;
@@ -2849,7 +2850,7 @@ void D3D9Backend::keepForMirror(const DrawState& state, const PreparedDraw& prep
       return;
   }
   auto& draw = mirror.draws.emplace_back(MirrorPass::Draw{state, prepared, fixed, owner.effects, owner.samplerState,
-      owner.additionalSamplers});
+      owner.additionalSamplers, ground});
   WaterMirror::mirrorState(draw.prepared.raster, draw.prepared.blend);
 }
 
@@ -2878,10 +2879,13 @@ bool D3D9Backend::drawMirror() {
   owner.beginStream();
   if (!mirror.clipSet || mirror.clipHeight != height) {
     // Read only by draws whose clip plane count is not zero: the mirrored
-    // ones. A little under the water, so waves cannot open a gap at a hull.
+    // ones. A little under the water, so waves cannot open a gap at a hull;
+    // the second, for the ground alone, at the water: the bed of a shallow
+    // shore would stand in front of the picture.
     D3D9ClipPlane planes[caps::MaxClipPlanes]{};
-    planes[0].coeff[2] = 1.0f;
+    planes[0].coeff[2] = planes[1].coeff[2] = 1.0f;
     planes[0].coeff[3] = 4.0f - height;
+    planes[1].coeff[3] = -height;
     auto storage = owner.clipPlanes->allocateStorage();
     std::memcpy(storage->mapPtr(), planes, sizeof(planes));
     owner.context->invalidateBuffer(owner.clipPlanes, std::move(storage));
@@ -2900,7 +2904,8 @@ bool D3D9Backend::drawMirror() {
     owner.samplerState = draw.sampler;
     owner.additionalSamplers = draw.additional;
     WaterMirror::mirrorView(draw.fixed.transforms[1], height);
-    recordDraw(draw.state, draw.prepared, 0, false, previous, &draw.fixed, false, CameraWinding::Mirrored);
+    recordDraw(draw.state, draw.prepared, 0, false, previous, &draw.fixed, false,
+        draw.ground ? CameraWinding::MirroredGround : CameraWinding::Mirrored);
     previous = &draw.state;
   }
   owner.effects = effects;
@@ -2936,7 +2941,7 @@ void D3D9Backend::drawFixed(const DrawState& state,const d9::FixedFunctionState&
 }
 
 void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunctionState* fixed,uint32_t count,
-    CasterIndexSpan* spans, uint32_t waterMask, uint32_t mirrorMask) {
+    CasterIndexSpan* spans, uint32_t waterMask, uint32_t mirrorMask, uint32_t groundMask) {
   try {
     Owner& owner=active();
     const WaitAt at(m_stats,owner.streamMode?WaitSite::DrawStream:WaitSite::DrawFixed);
@@ -2978,7 +2983,7 @@ void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunction
           recordDraw(states[i],prepared[i],0,false,previous,&fixed[i],waterMask & (1u << i));
           if(!spans)continue;
           if(waterMask&(1u<<i))observeWaterTiles(states[i],spans[i]);
-          else if(mirrorMask&(1u<<i))keepForMirror(states[i],prepared[i],fixed[i],spans[i]);
+          else if(mirrorMask&(1u<<i))keepForMirror(states[i],prepared[i],fixed[i],spans[i],(groundMask>>i)&1u);
         }
         owner.streamListDraws+=count;m_stats.streamDraws+=count;m_stats.streamFixedDraws+=count;
       } else for(uint32_t i=0;i<count;++i) {

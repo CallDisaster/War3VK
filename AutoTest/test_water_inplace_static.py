@@ -53,7 +53,7 @@ class InPlaceWater(unittest.TestCase):
         self.assertRegex(inspect, r"if \(inspectWater && d9::scene::IsWaterSurfaceRecord\(record\)\)"
                                   r"\s*waterMask \|= 1u << index;")
         apply = body(MAIN, "HRESULT apply(")
-        self.assertLess(apply.index("!pendingAnnotations.binds(h)"), apply.index("!inspectAnnotations(waterMask, mirrorMask)"))
+        self.assertLess(apply.index("!pendingAnnotations.binds(h)"), apply.index("!inspectAnnotations(waterMask, mirrorMask, groundMask)"))
         for op, masked in (("Draw", "drawBatch(&s,1"), ("DrawFixed", "drawFixedBatch(&state,&fixed,1"),
                            ("DrawBatch", "drawBatch(states.data(),count"),
                            ("DrawFixedDeltaBatch", "drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count")):
@@ -61,7 +61,7 @@ class InPlaceWater(unittest.TestCase):
                 # The dispatch case itself (an earlier switch lists the same ops without a body).
                 dispatch = body(apply, f"case d9::Op::{op}:{{")
                 # The game's own pipeline draws the models: only those batches name what the water mirrors.
-                draw = (f"if (waterMask | mirrorMask) gpu->{masked},casterSpans.data(),waterMask,mirrorMask);" if "Fixed" in op
+                draw = (f"if (waterMask | mirrorMask) gpu->{masked},casterSpans.data(),waterMask,mirrorMask,groundMask);" if "Fixed" in op
                         else f"if (waterMask) gpu->{masked},casterSpans.data(),waterMask);")
                 self.assertLess(dispatch.index(draw), dispatch.index("if(annotated)deliverAnnotations("))
                 self.assertIn("else gpu->draw", dispatch)
@@ -78,10 +78,12 @@ class InPlaceWater(unittest.TestCase):
                 self.assertIn("spans ? spans + i : nullptr", batch)
 
     def test_models_are_mirrored_before_the_first_water_draw(self):
-        # Whatever stands or flies over the ground, by the class of its record; never the ground or the water.
+        # Everything the game drew for the shadows but the water; the ground, by the class of its record, apart.
         inspect = body(MAIN, "bool inspectAnnotations(")
-        self.assertRegex(inspect, r"else if \(inspectWater && d9::scene::ClassifyCaster\([^;]+!= d9::scene::CasterClass::Terrain\)"
-                                  r"\s*mirrorMask \|= 1u << index;")
+        self.assertRegex(inspect, r"else if \(inspectWater\) \{\s*mirrorMask \|= 1u << index;"
+                                  r"\s*if \(d9::scene::ClassifyCaster\([^;]+== d9::scene::CasterClass::Terrain\)"
+                                  r"\s*groundMask \|= 1u << index;")
+        self.assertIn("keepForMirror(states[i],prepared[i],fixed[i],spans[i],(groundMask>>i)&1u);", BACKEND)
         # In the stream only, where every draw of the frame shares one open list.
         batch = body(BACKEND, "void D3D9Backend::drawFixedBatch(")
         stream = body(batch[batch.index("const auto recordBatch ="):], "if(owner.streamMode)")
@@ -121,7 +123,11 @@ class InPlaceWater(unittest.TestCase):
         self.assertIn("catch (const DxvkError&) { }", source(HOST / "water_mirror.cpp"))
         self.assertLess(replay.index("owner.bindTargets();"), replay.index("owner.water->endTiming("))
         draw = body(BACKEND, "void D3D9Backend::recordDraw(")
-        self.assertIn("if(mirrored)spec.set<SpecClipPlaneCount>(1u);", draw)
+        # A hull is cut a little under the water, the ground at it: a shallow bed would cover the picture.
+        self.assertIn("if(mirrored)spec.set<SpecClipPlaneCount>(winding==CameraWinding::MirroredGround?2u:1u);", draw)
+        self.assertIn("planes[0].coeff[3] = 4.0f - height;", replay)
+        self.assertIn("planes[1].coeff[3] = -height;", replay)
+        self.assertIn("draw.ground ? CameraWinding::MirroredGround : CameraWinding::Mirrored", replay)
         self.assertIn("if(update.targets&&!mirrored)owner.bindTargets();", draw)
         self.assertLess(draw.index("if(mirrored)WaterMirror::scale(viewport);"), draw.index("owner.context->setViewports(1, &viewport);"))
         mirror = source(HOST / "water_mirror.cpp")
