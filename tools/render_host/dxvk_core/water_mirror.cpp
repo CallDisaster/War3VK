@@ -13,22 +13,25 @@ Rc<DxvkImage> createTarget(const Rc<DxvkDevice>& device, VkFormat format, bool d
   info.extent = {width, height, 1};
   info.numLayers = info.mipLevels = 1;
   // initImage clears with a transfer.
-  info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | (depth ? VkImageUsageFlags(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
-                     : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+      (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
   info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
-  info.stages |= depth ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+  info.stages |= depth ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
                       : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
   info.access = VK_ACCESS_TRANSFER_WRITE_BIT;
-  info.access |= depth ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+  info.access |= depth ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_SHADER_READ_BIT
                       : VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
   info.layout = VK_IMAGE_LAYOUT_GENERAL;
   info.debugName = name;
   return device->createImage(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 }
 
-Rc<DxvkImageView> createView(const Rc<DxvkImage>& image, VkImageUsageFlags usage, VkImageAspectFlags aspect) {
+Rc<DxvkImageView> createView(const Rc<DxvkImage>& image, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                             VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D) {
   DxvkImageViewKey key;
-  key.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  key.viewType = type;
   key.format = image->info().format;
   key.usage = usage;
   key.aspects = aspect;
@@ -42,7 +45,7 @@ bool WaterMirror::bindTargets(const Rc<DxvkDevice>& device, const Rc<DxvkContext
   width = (width + 1) / 2;
   height = (height + 1) / 2;
   if (m_width != width || m_height != height) {
-    m_color = m_sampled = m_depth = nullptr;
+    m_color = m_sampled = m_depth = m_depthSampled = nullptr;
     m_drawn = false;
     m_width = width;
     m_height = height;
@@ -52,11 +55,14 @@ bool WaterMirror::bindTargets(const Rc<DxvkDevice>& device, const Rc<DxvkContext
       auto target = createView(color, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
       auto sampled = createView(color, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
       auto depthTarget = createView(depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+      auto depthSampled = createView(depth, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+                                     VK_IMAGE_VIEW_TYPE_2D_ARRAY);
       ctx->initImage(color, VK_IMAGE_LAYOUT_UNDEFINED);
       ctx->initImage(depth, VK_IMAGE_LAYOUT_UNDEFINED);
       m_color = std::move(target);
       m_sampled = std::move(sampled);
       m_depth = std::move(depthTarget);
+      m_depthSampled = std::move(depthSampled);
     } catch (const DxvkError&) { }
   }
   if (!m_color)
@@ -77,7 +83,7 @@ bool WaterMirror::bindTargets(const Rc<DxvkDevice>& device, const Rc<DxvkContext
 }
 
 void WaterMirror::resetTargets() {
-  m_color = m_sampled = m_depth = nullptr;
+  m_color = m_sampled = m_depth = m_depthSampled = nullptr;
   m_width = m_height = 0;
   m_drawn = false;
   plane.clear();

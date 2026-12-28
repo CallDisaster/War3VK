@@ -574,6 +574,10 @@ struct War3RenderSettings {
   War3CasterClasses casterClasses{};
   War3SunStyleSettings sunStyle{};
   War3WaterSettings water{};
+
+  // 64-bit rendering: the game leaves out what the last pictures hide
+  // (war3/game/war3_occlusion_cull.h).
+  bool occlusionCulling = true;
 };
 
 } // namespace dxvk

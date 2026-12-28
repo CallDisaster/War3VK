@@ -154,7 +154,8 @@ class SceneEffectTemplate(unittest.TestCase):
         marker = main[main.index("case d9::Op::StageMarker:"):]
         marker = marker[:marker.index("annotationRecorder.stage(")]
         insert = marker.index("h.args[0]==uint32_t(d9::Stage::BeforeUi)"
-                              "&&(scenePacket.effects()||shadowPacket.work())")
+                              "&&(scenePacket.effects()||shadowPacket.work()")
+        self.assertIn("||(scenePacket.hasCamera&&gpu->occlusionWanted()));", marker[insert:])
         refuse = marker.index("if(insert&&!sceneTracker.canInsertBeforeUi())")
         mark = marker.index("sceneTracker.mark(")
         run = marker.index("gpu->runBeforeUi(scenePacket")

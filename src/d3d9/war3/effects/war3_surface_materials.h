@@ -119,6 +119,18 @@ inline bool MatchesHiddenGround(uint16_t schema, const uint8_t* bytes, size_t si
   return w[0] == 0u && w[1] == 1u && w[2] == HiddenGroundKind && w[3] == 0u;
 }
 
+// A layer of the ground, blended over the one below it: alpha there mixes two
+// grounds and lets nothing show through. For the host's occlusion grid
+// (occlusion_depth.h); a host that does not know the tag draws as before.
+inline constexpr uint32_t SolidGroundKind = 0x47524430; // GRD0
+inline std::array<uint32_t, 4> SolidGroundTag() {
+  return {0u, 1u, SolidGroundKind, 0u};
+}
+inline bool MatchesSolidGround(uint16_t schema, const uint8_t* bytes, size_t size) {
+  const auto tag = SolidGroundTag();
+  return schema == DrawTagSchema && size == sizeof(tag) && bytes && !std::memcmp(bytes, tag.data(), sizeof(tag));
+}
+
 struct Params {
   float normalScale = 1.0f;
   float ySign = -1.0f;   // the sign of green along the texture's +v (down the image)

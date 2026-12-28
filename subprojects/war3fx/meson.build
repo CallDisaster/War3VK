@@ -12,6 +12,7 @@ war3fx_shaders = files([
   'shaders/war3_gpu_skin.comp',
   'shaders/war3_hiz_seed.comp',
   'shaders/war3_hiz_reduce.comp',
+  'shaders/war3_occlusion_depth.comp',
   'shaders/war3_point_contact_hiz.comp',
   'shaders/war3_volumetric_light.frag',
   'shaders/war3_volumetric_froxel_inject.comp',
@@ -74,6 +75,8 @@ war3fx_executor_shaders = files([
   # The water's surface depth (d3d9_war3_shadow.cpp): the water draws' replay.
   'shaders/war3_water_depth_vert.vert',
   'shaders/war3_water_surface.frag',
+  # Used by the host only: the depth grid for the game's culling (occlusion_depth.cpp).
+  'shaders/war3_occlusion_depth.comp',
 ])
 set_variable('war3fx_executor_shaders', war3fx_executor_shaders)
 

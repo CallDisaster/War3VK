@@ -1571,6 +1571,12 @@ void War3Imgui::drawDebugWindow() {
         }
 
         ImGui::Checkbox("光影", &settings.shadows.enabled);
+        if (m_proxy) {
+          ImGui::Checkbox("不画被挡住的物体", &settings.occlusionCulling);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("被山、墙或建筑完全挡住的地形和装饰物不再交给游戏绘制，低视角下帧数更高。"
+                              "\n影子或倒影看得见的物体照常绘制。");
+        }
 
         if (ImGui::TreeNode("Shadow Debug Items")) {
           ImGui::Checkbox("Gr 0: Units",

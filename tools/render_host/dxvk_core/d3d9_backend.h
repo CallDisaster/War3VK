@@ -377,7 +377,7 @@ public:
   // keep the original per-draw settle/submit because their FF UBO is single.
   void drawFixedBatch(const DrawState* states,const d9::FixedFunctionState* fixed,uint32_t count,
                       CasterIndexSpan* spans = nullptr, uint32_t waterMask = 0, uint32_t mirrorMask = 0,
-                      uint32_t groundMask = 0);
+                      uint32_t groundMask = 0, uint32_t solidMask = 0);
   // Validate the entire bounded batch before touching GPU state. Each draw's
   // constants occupy a distinct aligned slice until the original DXVK GPU and
   // resource-use retirement completes. One batch produces one submission.
@@ -388,6 +388,8 @@ public:
   bool cinematicEnabled() const;
   bool gameSkyEnabled() const;
   bool waterSceneEnabled() const;
+  // The game wants to know what the pictures of its world hide.
+  bool occlusionWanted() const;
   bool filmActorOnly() const;
   void flushDraws();
   // Marks a draw already recorded this frame as a shadow caster: the pass
@@ -467,6 +469,15 @@ private:
   void keepForMirror(const DrawState& state, const PreparedDraw& prepared, const d9::FixedFunctionState& fixed,
     const CasterIndexSpan& span, bool ground);
   void observeWaterTiles(const DrawState& state, const CasterIndexSpan& span);
+  // Where the draw is in the world, from the vertices it drew; false without
+  // a cached copy of them.
+  bool worldBox(const DrawState& state, const d9::FixedFunctionState& fixed, const CasterIndexSpan& span,
+                std::array<float, 3>& low, std::array<float, 3>& high) const;
+  // What is seen through hides nothing (occlusion_depth.h). Parts: only where
+  // the picture on it is.
+  enum class Veil { None, Parts, Whole };
+  Veil veilOf(const DrawState& state, const PreparedDraw& prepared, const d9::FixedFunctionState* fixed) const;
+  void observeSeeThrough(const DrawState& state, const PreparedDraw& prepared, const d9::FixedFunctionState* fixed);
   bool drawMirror(); // false: nothing waited
   void drawMirrorBefore(uint32_t bufferWrite);
   void resetMirror();

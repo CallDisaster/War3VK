@@ -274,6 +274,8 @@ render_host_d3d9 = executable('warvk-d3d9-host-dev',
         '../../../src/d3d9/war3/render/war3_volumetric_shader_work_admission.cpp'),
   # The water surface pass: it reads the shadow pass's water images.
   files('../../../src/d3d9/d3d9_war3_water.cpp', 'water_in_place.cpp', 'water_mirror.cpp'),
+  # What the picture hides, for the game's visible lists.
+  files('occlusion_depth.cpp'),
   # The map's surface materials (src/d3d9/war3/effects/war3_surface_materials.h).
   files('surface_materials.cpp'),
   files('../../../src/d3d9/d3d9_fixed_function.cpp','d3d9_host_main.cpp', 'd3d9_backend.cpp', 'd3d9_factory.cpp', 'host_surface_target.cpp', '../protocol.cpp',
@@ -373,6 +375,8 @@ sky2_contract = executable('warvk-game-sky-contract', files('../../../AutoTest/s
 test('warvk-game-sky-contract',sky2_contract)
 surface_materials_test = executable('warvk-game-surface-materials', files('../../../AutoTest/test_surface_materials.cpp'), install: false)
 test('warvk-game-surface-materials',surface_materials_test)
+texture_veil_test = executable('texture_veil_test','texture_veil_test.cpp',include_directories:dxvk_include_path,install:false)
+test('warvk-texture-veil',texture_veil_test)
 stage_x2_dust = executable('warvk-nextgen-zodiacal-column',files('../../../AutoTest/test_rt_stage_x2_dust.cpp'),install: false)
 test('warvk-nextgen-zodiacal-column',stage_x2_dust)
 test('warvk-nextgen-catalog-cells',rt_test_python,

@@ -730,7 +730,7 @@ struct Session {
   // Keep the checked identity at its wire index for both executors. A batch
   // is preflighted as a whole even when its recording switches pipelines.
   std::array<d9::scene::ShadowCaster, GPU::MaxDrawBatch> annotatedCasters{};
-  uint32_t casterMask = 0, gameSkyMask = 0, materialMask = 0, hiddenGroundMask = 0;
+  uint32_t casterMask = 0, gameSkyMask = 0, materialMask = 0, hiddenGroundMask = 0, solidMask = 0;
   std::array<uint64_t, GPU::MaxDrawBatch> materialTags{};
   bool inspectAnnotations(uint32_t& waterMask, uint32_t& mirrorMask, uint32_t& groundMask) {
     static_assert(GPU::MaxDrawBatch <= 32 && GPU::MaxFixedDrawBatch <= GPU::MaxDrawBatch);
@@ -751,6 +751,9 @@ struct Session {
       if (schema==uint16_t(d9::AnnotationSchema::DrawTag) && sceneTracker.active
           && dxvk::war3::materials::MatchesHiddenGround(schema,data,bytes))
         hiddenGroundMask|=1u<<index;
+      if (schema==uint16_t(d9::AnnotationSchema::DrawTag) && sceneTracker.active
+          && dxvk::war3::materials::MatchesSolidGround(schema,data,bytes))
+        solidMask|=1u<<index;
       if(const auto kind=d9::ContentKindOf(schema))bound=bound&&content.index.bound(d9::DecodeContentRef(data),kind);
       if ((inspectWater || actorOnly) && schema == uint32_t(d9::AnnotationSchema::ShadowCaster) &&
           d9::scene::DecodeShadowCaster(data, bytes, annotatedCasters[index])) {
@@ -895,6 +898,7 @@ struct Session {
     casterMask = 0;
     materialMask = 0;
     hiddenGroundMask = 0;
+    solidMask = 0;
     if(annotated&&!inspectAnnotations(waterMask, mirrorMask, groundMask)){++content.refusedRefs;return D3DERR_INVALIDCALL;}
     // Keep the actual dispatcher safe for direct CPU tests as well as decoded
     // wire packets. No malformed identity or payload reaches a backend call.
@@ -1173,7 +1177,7 @@ struct Session {
           ||(bigTex.ff=&fixed,!resolveDraw(command,state,true)))return D3DERR_INVALIDCALL;
         ++backendCalls;
         try {
-          if (waterMask | mirrorMask) gpu->drawFixedBatch(&state,&fixed,1,casterSpans.data(),waterMask,mirrorMask,groundMask);
+          if (waterMask | mirrorMask | solidMask) gpu->drawFixedBatch(&state,&fixed,1,casterSpans.data(),waterMask,mirrorMask,groundMask,solidMask);
           else gpu->drawFixed(state,fixed,annotated?casterSpans.data():nullptr);
         }
         catch(const GPU::ProfileRejected&) {return D3DERR_INVALIDCALL;}
@@ -1246,7 +1250,7 @@ struct Session {
         if(admissionProfile)admission.batchDecodeNs+=ElapsedNs(decodeBegin);
         ++backendCalls;
         try {
-          if (waterMask | mirrorMask) gpu->drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count,casterSpans.data(),waterMask,mirrorMask,groundMask);
+          if (waterMask | mirrorMask | solidMask) gpu->drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count,casterSpans.data(),waterMask,mirrorMask,groundMask,solidMask);
           else gpu->drawFixedBatch(fixedBatchStates.data(),fixedBatchFixed.data(),count,annotated?casterSpans.data():nullptr);
         }
         catch(const GPU::ProfileRejected&) { return D3DERR_INVALIDCALL; }
@@ -1273,7 +1277,8 @@ struct Session {
         if(sceneStopped){++sceneRecordsIgnored;break;}
         // Effects go between the completed world scene and whatever follows
         // it, once. Anywhere else the marker is refused and nothing runs.
-        const bool effects=h.args[0]==uint32_t(d9::Stage::BeforeUi)&&(scenePacket.effects()||shadowPacket.work());
+        const bool effects=h.args[0]==uint32_t(d9::Stage::BeforeUi)&&(scenePacket.effects()||shadowPacket.work()
+          ||(scenePacket.hasCamera&&gpu->occlusionWanted()));
         const bool insert=effects || (h.args[0]==uint32_t(d9::Stage::BeforeUi) && gpu->cinematicEnabled());
         if(insert&&!sceneTracker.canInsertBeforeUi()){++effectInsertionsRefused;return D3DERR_INVALIDCALL;}
         if(!sceneTracker.mark(h.args[0],gpu->stats().draws))return D3DERR_INVALIDCALL;

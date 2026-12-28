@@ -5,6 +5,8 @@
 #include "host_surface_target.h"
 #include "before_ui_effects.h"
 #include "shadow_before_ui.h"
+#include "occlusion_depth.h"
+#include "texture_veil.h"
 #include "water_in_place.h"
 #include "water_mirror.h"
 #include "surface_materials.h"
@@ -466,6 +468,10 @@ struct D3D9Backend::Owner {
     d9::TextureLayout layout;
     uint32_t initializedLevels=0,lod=0;
     bool uploaded = false;
+    // Where its largest level is seen through (texture_veil.h). One written in
+    // parts, or again and again, is taken for such everywhere.
+    TextureVeil veil;
+    uint32_t veilsMeasured = 0;
   };
   struct Shader {
     Rc<DxvkShader> object;
@@ -591,6 +597,8 @@ struct D3D9Backend::Owner {
   std::unique_ptr<BeforeUiEffects> beforeUi,legacyPost;
   // Created by the first caster draw or Lighting record.
   std::unique_ptr<ShadowBeforeUi> shadow;
+  // What the pictures of the world hide; the game leaves it out of the next ones.
+  std::unique_ptr<OcclusionDepth> occlusion;
   std::optional<WaterInPlace> water;
   // The models the water reflects, kept from their draws to its first one.
   std::shared_ptr<D3D9Backend::MirrorPass> mirror;
@@ -1348,6 +1356,7 @@ struct D3D9Backend::Owner {
     cinema.reset();
     gameSky.reset();
     shadow.reset();
+    occlusion.reset();
     context = nullptr;
     commands = nullptr;
     completion = nullptr;
@@ -1979,6 +1988,14 @@ void D3D9Backend::uploadTextureRegion(uint32_t id,const d9::TextureRegion& regio
     }
     // Published only after the copy was recorded (sliced) or completed.
     if(d9::FullTextureLevel(slot.layout,checked))slot.initializedLevels|=1u<<checked.level;
+    if (!checked.level && HasMiddlingAlpha(slot.layout.format)) {
+      if (slot.veilsMeasured < 4u && d9::FullTextureLevel(slot.layout, checked)) {
+        ++slot.veilsMeasured;
+        slot.veil = MeasureVeil(slot.layout.format, bgra, checked.width, checked.height);
+      } else {
+        slot.veil.setEverywhere();
+      }
+    }
     slot.uploaded=slot.initializedLevels==((1u<<slot.layout.levels)-1);
     m_stats.uploadedBytes += count;
     ++m_stats.uploads;
@@ -2799,6 +2816,155 @@ void D3D9Backend::recordDraw(const DrawState& state, const PreparedDraw& prepare
   if (materialDraw) owner.materials->endTiming(owner.commands);
 }
 
+// Where the draw's vertices have their positions and first texture coordinates.
+static bool FetchLayout(const std::array<D3DVERTEXELEMENT9, D3D9Backend::MaxDeclarationElements>& elements, uint32_t count,
+    uint32_t& position, uint32_t& texcoord, bool& colored) {
+  position = texcoord = UINT32_MAX;
+  colored = false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto& e = elements[i];
+    if (e.Usage == D3DDECLUSAGE_POSITION && e.Type == D3DDECLTYPE_FLOAT3)
+      position = e.Offset;
+    if (e.Usage == D3DDECLUSAGE_TEXCOORD && !e.UsageIndex && e.Type == D3DDECLTYPE_FLOAT2)
+      texcoord = e.Offset;
+    colored |= e.Usage == D3DDECLUSAGE_COLOR;
+  }
+  return position != UINT32_MAX;
+}
+
+static void ToWorld(const D3DMATRIX& world, const float low[3], const float high[3],
+    std::array<float, 3>& worldLow, std::array<float, 3>& worldHigh) {
+  const auto& m = world.m;
+  for (int a = 0; a < 3; ++a) {
+    worldLow[a] = worldHigh[a] = m[3][a];
+    for (int r = 0; r < 3; ++r) {
+      const float x = low[r] * m[r][a], y = high[r] * m[r][a];
+      worldLow[a] += std::min(x, y);
+      worldHigh[a] += std::max(x, y);
+    }
+  }
+}
+
+bool D3D9Backend::worldBox(const DrawState& state, const d9::FixedFunctionState& fixed, const CasterIndexSpan& span,
+    std::array<float, 3>& worldLow, std::array<float, 3>& worldHigh) const {
+  Owner& owner = *m_owner;
+  const auto* bytes = Owner::dynamicCopy(owner.at(owner.buffers, state.vertexBuffer));
+  const auto& decl = owner.at(owner.declarations, state.declaration);
+  uint32_t offset, texcoord;
+  bool colored;
+  if (!bytes || span.min > span.max || !FetchLayout(decl.elements, decl.count, offset, texcoord, colored))
+    return false;
+  float low[3] = {INFINITY, INFINITY, INFINITY}, high[3] = {-INFINITY, -INFINITY, -INFINITY};
+  const uint8_t* at = bytes + state.streamOffset + size_t(int64_t(state.baseVertexIndex) + span.min) * state.stride + offset;
+  for (uint32_t v = span.min; v <= span.max; ++v, at += state.stride) {
+    float p[3];
+    std::memcpy(p, at, sizeof(p));
+    for (int a = 0; a < 3; ++a) {
+      low[a] = std::min(low[a], p[a]);
+      high[a] = std::max(high[a], p[a]);
+    }
+  }
+  ToWorld(fixed.transforms[0], low, high, worldLow, worldHigh);
+  return true;
+}
+
+D3D9Backend::Veil D3D9Backend::veilOf(const DrawState& state, const PreparedDraw& prepared,
+    const d9::FixedFunctionState* fixed) const {
+  Owner& owner = *m_owner;
+  const auto& blend = prepared.blend;
+  if (!prepared.depth.depthTest() || !prepared.depth.depthWrite() || !blend.blendEnable() || state.hiddenGround ||
+      (blend.colorSrcFactor() == VK_BLEND_FACTOR_ONE && blend.colorDstFactor() == VK_BLEND_FACTOR_ZERO))
+    return Veil::None;
+  if (blend.colorBlendOp() != VK_BLEND_OP_ADD || blend.colorSrcFactor() != VK_BLEND_FACTOR_SRC_ALPHA ||
+      blend.colorDstFactor() != VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || !fixed || state.vertexShader || state.pixelShader)
+    return Veil::Whole;
+  // The game fades a model with its material.
+  if (fixed->material.Diffuse.a < 0.98f)
+    return Veil::Whole;
+  // d3d9_ff_state.h: alpha arguments 1 and 2, the coordinates' index and how
+  // they are transformed; D3DRS_TEXTUREFACTOR.
+  const auto& stage = fixed->stages[0];
+  if (((stage[6] & D3DTA_SELECTMASK) == D3DTA_TFACTOR || (stage[7] & D3DTA_SELECTMASK) == D3DTA_TFACTOR) &&
+      (fixed->render[10] >> 24) < 250u)
+    return Veil::Whole;
+  uint32_t position, texcoord;
+  bool colored;
+  const auto& decl = owner.at(owner.declarations, state.declaration);
+  if (!FetchLayout(decl.elements, decl.count, position, texcoord, colored) || colored)
+    return Veil::Whole;
+  if (!state.texture || !owner.at(owner.textures, state.texture).veil.any())
+    return Veil::None;
+  return texcoord != UINT32_MAX && stage[9] == 0u && (stage[10] == D3DTTFF_DISABLE || stage[10] == D3DTTFF_COUNT2) &&
+      state.indexBuffer ? Veil::Parts : Veil::Whole;
+}
+
+void D3D9Backend::observeSeeThrough(const DrawState& state, const PreparedDraw& prepared,
+    const d9::FixedFunctionState* fixed) {
+  Owner& owner = *m_owner;
+  if (!owner.occlusion || !owner.occlusion->collecting())
+    return;
+  const Veil veil = veilOf(state, prepared, fixed);
+  if (veil == Veil::None)
+    return;
+  const auto* vertices = Owner::dynamicCopy(owner.at(owner.buffers, state.vertexBuffer));
+  if (veil == Veil::Parts && vertices) {
+    const auto& decl = owner.at(owner.declarations, state.declaration);
+    const auto& picture = owner.at(owner.textures, state.texture).veil;
+    const auto& indices = owner.at(owner.buffers, state.indexBuffer).indexBytes;
+    uint32_t position, texcoord;
+    bool colored;
+    FetchLayout(decl.elements, decl.count, position, texcoord, colored);
+    const bool turned = fixed->stages[0][10] != D3DTTFF_DISABLE;
+    const D3DMATRIX& turn = fixed->transforms[3]; // D3DTS_TEXTURE0
+    const uint8_t* first = vertices + state.streamOffset + int64_t(state.baseVertexIndex) * int64_t(state.stride);
+    const auto& world = fixed->transforms[0].m;
+    // Each of them by itself: together they span a whole crown of leaves.
+    constexpr uint32_t Apart = 64u;
+    uint32_t found = 0;
+    occlusion::Box all{{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}};
+    for (uint32_t i = 0; i < state.primitiveCount; ++i) {
+      uint16_t index[3];
+      std::memcpy(index, indices.data() + (size_t(state.startIndex) + size_t(i) * 3u) * 2u, sizeof(index));
+      float uv[3][2];
+      for (int k = 0; k < 3; ++k) {
+        float own[2];
+        std::memcpy(own, first + size_t(index[k]) * state.stride + texcoord, sizeof(own));
+        for (int a = 0; a < 2; ++a)
+          uv[k][a] = turned ? own[0] * turn.m[0][a] + own[1] * turn.m[1][a] + turn.m[2][a] : own[a];
+      }
+      if (!picture.seenThrough(std::min({uv[0][0], uv[1][0], uv[2][0]}), std::min({uv[0][1], uv[1][1], uv[2][1]}),
+              std::max({uv[0][0], uv[1][0], uv[2][0]}), std::max({uv[0][1], uv[1][1], uv[2][1]})))
+        continue;
+      const bool apart = ++found <= Apart;
+      occlusion::Box one{{INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}};
+      occlusion::Box& box = apart ? one : all;
+      for (int k = 0; k < 3; ++k) {
+        float p[3];
+        std::memcpy(p, first + size_t(index[k]) * state.stride + position, sizeof(p));
+        for (int a = 0; a < 3; ++a) {
+          const float at = p[0] * world[0][a] + p[1] * world[1][a] + p[2] * world[2][a] + world[3][a];
+          box.low[a] = std::min(box.low[a], at);
+          box.high[a] = std::max(box.high[a], at);
+        }
+      }
+      if (apart)
+        owner.occlusion->seeThrough(one);
+    }
+    if (found > Apart)
+      owner.occlusion->seeThrough(all);
+  } else {
+    std::array<float, 3> worldLow, worldHigh;
+    CasterIndexSpan all;
+    all.min = state.minVertexIndex;
+    all.max = state.minVertexIndex + std::max(state.numVertices, 1u) - 1u;
+    if (!fixed || state.vertexShader || !worldBox(state, *fixed, all, worldLow, worldHigh)) {
+      owner.occlusion->unknown();
+      return;
+    }
+    owner.occlusion->seeThrough({{worldLow[0], worldLow[1], worldLow[2]}, {worldHigh[0], worldHigh[1], worldHigh[2]}});
+  }
+}
+
 void D3D9Backend::keepForMirror(const DrawState& state, const PreparedDraw& prepared,
     const d9::FixedFunctionState& fixed, const CasterIndexSpan& span, bool ground) {
   Owner& owner = *m_owner;
@@ -2810,40 +2976,10 @@ void D3D9Backend::keepForMirror(const DrawState& state, const PreparedDraw& prep
   if (state.hiddenGround || state.gameSkybox || state.vertexShader || state.pixelShader ||
       prepared.fixedVS.Data.Contents.VertexHasPositionT || span.min > span.max || MaterialWater(owner, state, &fixed))
     return;
-  // Where the model is, from the vertices it drew. Without a cached copy of
-  // them it is taken as seen: reading mapped GPU memory costs far more.
-  const auto& vb = owner.at(owner.buffers, state.vertexBuffer);
-  const auto* bytes = Owner::dynamicCopy(vb);
-  if (bytes) {
-    const auto& decl = owner.at(owner.declarations, state.declaration);
-    uint32_t offset = UINT32_MAX;
-    for (uint32_t i = 0; i < decl.count; ++i)
-      if (decl.elements[i].Usage == D3DDECLUSAGE_POSITION && decl.elements[i].Type == D3DDECLTYPE_FLOAT3)
-        offset = decl.elements[i].Offset;
-    if (offset == UINT32_MAX)
-      return;
-    std::array<float,3> low, high;
-    low.fill(INFINITY);
-    high.fill(-INFINITY);
-    const uint8_t* at = bytes + state.streamOffset + size_t(int64_t(state.baseVertexIndex) + span.min) * state.stride + offset;
-    for (uint32_t v = span.min; v <= span.max; ++v, at += state.stride) {
-      float p[3];
-      std::memcpy(p, at, sizeof(p));
-      for (int a = 0; a < 3; ++a) {
-        low[a] = std::min(low[a], p[a]);
-        high[a] = std::max(high[a], p[a]);
-      }
-    }
-    const auto& m = fixed.transforms[0].m;
-    std::array<float,3> worldLow, worldHigh;
-    for (int a = 0; a < 3; ++a) {
-      worldLow[a] = worldHigh[a] = m[3][a];
-      for (int r = 0; r < 3; ++r) {
-        const float x = low[r] * m[r][a], y = high[r] * m[r][a];
-        worldLow[a] += std::min(x, y);
-        worldHigh[a] += std::max(x, y);
-      }
-    }
+  // Without a cached copy of its vertices the model is taken as seen: reading
+  // mapped GPU memory costs far more.
+  std::array<float,3> worldLow, worldHigh;
+  if (worldBox(state, fixed, span, worldLow, worldHigh)) {
     // recordDraw has just cached transpose(inverse(view)) for this draw.
     const Matrix4 cameraToWorld = transpose(owner.fixedTransforms.inverseView);
     if (!mirror.plane.shows(worldLow, worldHigh, {cameraToWorld[3].x, cameraToWorld[3].y, cameraToWorld[3].z}))
@@ -2941,7 +3077,7 @@ void D3D9Backend::drawFixed(const DrawState& state,const d9::FixedFunctionState&
 }
 
 void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunctionState* fixed,uint32_t count,
-    CasterIndexSpan* spans, uint32_t waterMask, uint32_t mirrorMask, uint32_t groundMask) {
+    CasterIndexSpan* spans, uint32_t waterMask, uint32_t mirrorMask, uint32_t groundMask, uint32_t solidMask) {
   try {
     Owner& owner=active();
     const WaitAt at(m_stats,owner.streamMode?WaitSite::DrawStream:WaitSite::DrawFixed);
@@ -2981,6 +3117,7 @@ void D3D9Backend::drawFixedBatch(const DrawState* states,const d9::FixedFunction
           // leaves state of its own behind.
           if((waterMask&(1u<<i))&&drawMirror())previous=nullptr;
           recordDraw(states[i],prepared[i],0,false,previous,&fixed[i],waterMask & (1u << i));
+          if(!((waterMask|solidMask)&(1u<<i)))observeSeeThrough(states[i],prepared[i],&fixed[i]);
           if(!spans)continue;
           if(waterMask&(1u<<i))observeWaterTiles(states[i],spans[i]);
           else if(mirrorMask&(1u<<i))keepForMirror(states[i],prepared[i],fixed[i],spans[i],(groundMask>>i)&1u);
@@ -3073,6 +3210,9 @@ void D3D9Backend::drawBatch(const DrawState* states, uint32_t count, CasterIndex
         owner.submit(m_stats, false);
       }
       m_stats.draws += count;
+      for (uint32_t i = 0; i < count; ++i)
+        if (!(waterMask & (1u << i)))
+          observeSeeThrough(states[i], prepared[i], nullptr);
       for(uint32_t i=0;i<count;++i)if(!states[i].indexBuffer)++m_stats.nonIndexedDraws;
       ++m_stats.drawBatches;
       if (count > 1) m_stats.batchedDraws += count;
@@ -3267,6 +3407,14 @@ void D3D9Backend::beginWaterScene(const fx::scene::ShadowPacket& shadow) {
   owner.mirror->collecting = owner.streamMode && !owner.cinema && owner.water->mirrorStrength() > 0.0f;
   owner.mirror->beginPlane(owner.mirror->collecting);
   if (owner.materials) owner.materials->beginFrame(owner.device, m_stats.gpuCompleted);
+  // The film tools trace rays at things the camera does not see.
+  if (owner.cinema) return;
+  if (!owner.occlusion) owner.occlusion = std::make_unique<OcclusionDepth>(owner.device, owner.windowProcessId);
+  owner.occlusion->beginScene();
+}
+
+bool D3D9Backend::occlusionWanted() const {
+  return m_owner && m_owner->occlusion && m_owner->occlusion->collecting();
 }
 
 bool D3D9Backend::filmActorOnly() const {
@@ -3341,12 +3489,36 @@ D3D9Backend::BeforeUiOutcome D3D9Backend::runBeforeUi(const dxvk::war3::effects:
     }
     ShadowOutcome shadowOutcome;
     shadowhost::CasterBoundsCounts boundsCounts;
+    OcclusionDepth* const occlusion = cinematic ? nullptr : owner.occlusion.get();
+    OcclusionDepth::Facts pictured;
+    pictured.gameFrame = packet.camera.frame;
+    if (owner.mirror && owner.mirror->plane.valid()) {
+      pictured.mirror = true;
+      pictured.mirrorHeight = owner.mirror->plane.height();
+      pictured.mirrorDepth = owner.mirror->depthPicture();
+    }
+    const bool castsShadows = shadow.work() && shadow.lighting.shadowsEnabled;
     if (owner.shadow) {
+      if (occlusion && occlusion->collecting() && castsShadows)
+        owner.shadow->setDepthTap([&](const auto& commands, const auto& depthCopy, const auto& camera) {
+          pictured.light = owner.shadow->shadowDirection();
+          occlusion->record(commands, depthCopy, camera, pictured);
+        });
+      else
+        owner.shadow->setDepthTap(nullptr);
       shadowOutcome = owner.shadow->run(list, owner.worldColor(), owner.depthView, packet, shadow,
         owner.water && owner.water->drewThisFrame(), m_stats.water.skippedOldPasses, cinematic,
         frameSerial, mapEpoch, owner.targetGeneration, m_stats.presentAttempts,
         owner.evidence && owner.evidence->wantsAudit(), boundsCounts);
       if (shadowOutcome.ran) ++m_stats.shadowRuns;
+    }
+    if (occlusion) {
+      if (occlusion->collecting()) { // the shadows did not copy the depth
+        if (castsShadows && owner.shadow) pictured.light = owner.shadow->shadowDirection();
+        else pictured.light = {};
+        occlusion->recordAttachment(list, owner.depthView, ShadowBeforeUi::worldCamera(packet, frameSerial), pictured);
+      }
+      occlusion->publish();
     }
     auto* direct=cinematic && cinematic->preWaterDone?cinematic->gltf.direct.get():nullptr;
     if (cinematic && !shadowOutcome.ran){

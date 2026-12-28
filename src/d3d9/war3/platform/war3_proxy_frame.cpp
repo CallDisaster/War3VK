@@ -8,6 +8,7 @@
 #include "../effects/war3_game_sky.h"
 #include "../effects/war3_surface_materials.h"
 #include "../game/war3_ground_hidden.h"
+#include "../game/war3_occlusion_cull.h"
 #include "war3_proxy_casters.h"
 #include "war3_proxy_diag.h"
 #include "war3_proxy_materials.h"
@@ -396,7 +397,8 @@ void InsertBeforeUi(bool atPresent) {
   if (!War3RenderState::HasWorldStageThisFrame())
     return;
   const Wants wants = Decide(g.settings);
-  if (!wants.any)
+  // The occlusion grid needs the camera also when no effect does.
+  if (!wants.any && !g.settings.occlusionCulling)
     return;
 
   // The device's rule: this frame's camera, else the previous frame's
@@ -660,8 +662,20 @@ std::shared_ptr<War3RenderSettingsMailbox> FrameSettingsMailbox() {
   return mailbox;
 }
 
+// What the last pictures hide need not be drawn (game/war3_occlusion_cull.h).
+void BeginOcclusion() {
+  std::array<game::OcclusionLight, scene::PointLightsMax> lights;
+  uint32_t count = 0u;
+  if (g.settings.shadows.pointLightsEnabled && War3LightManager::Instance().HasActiveLights())
+    for (const War3PointLight& light : War3LightManager::Instance().GetActiveLights())
+      if (light.active && light.params.x > 0.0f && count < lights.size())
+        lights[count++] = {{light.position.x, light.position.y, light.position.z}, std::max(1.0f, light.position.w)};
+  game::OcclusionBeginFrame(uint32_t(g.frame), Sending() && g.settings.occlusionCulling, lights.data(), count);
+}
+
 void FrameConnect() {
   DiagConnect();
+  game::InstallOcclusionCull();
   g.physicalSky = gamesky::load(player::DefaultSettingsPath()).enabled;
   Logger::info(str::format("WarVK proxy mode: physical sky enabled=", int(g.physicalSky)));
   FrameSettingsMailbox();
@@ -869,6 +883,21 @@ static bool HiddenGroundStage() {
   return category == War3RenderState::StageCategory::Terrain && stage > 0 && stage < 32 && ((stages >> stage) & 1u);
 }
 
+// The ground's layers above the first are blended over it: the host would
+// take them for something seen through (SolidGroundTag). They never carry a
+// surface material, so the draw's one DrawTag is free.
+bool TagSolidGround(IDirect3DDevice9* device) {
+  const int stage = War3RenderState::GetStage();
+  if (!game::OcclusionLooks() || War3RenderState::GetStageCategory() != War3RenderState::StageCategory::Terrain ||
+      stage < 1 || stage == 10 || War3RenderState::IsWaterRendering())
+    return false;
+  DWORD blended = FALSE;
+  if (FAILED(device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blended)) || !blended)
+    return false;
+  const auto tag = materials::SolidGroundTag();
+  return Sent(AnnotateNextDraw(materials::DrawTagSchema, tag.data(), sizeof(tag)), "Solid ground DrawTag");
+}
+
 void FrameDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
   if (!g.connected)
     return;
@@ -902,7 +931,7 @@ void FrameDraw(IDirect3DDevice9* device, const WarVKD3D9DrawFacts& facts) {
     // A type the map gave a surface material: its tag goes with it. A draw's
     // records go in ascending schema order (the front refuses any other), so
     // the DrawTag comes before the caster's record, and a draw has one DrawTag.
-    if (!skyTagged && Sending())
+    if (!skyTagged && Sending() && !TagSolidGround(device))
       Sent(MaterialsDraw(device, facts), "Material DrawTag");
     // A world draw may cast a shadow: its record goes with it.
     if (Sending())
@@ -983,6 +1012,7 @@ void FramePresent(IDirect3DDevice9* device) {
   ++g.status.frames;
   if (g.connected) {
     ResolveSettings();
+    BeginOcclusion();
     // The host cleared its packet and the casters with it.
     CastersBeginFrame(g.settings);
   } else {
@@ -1003,6 +1033,7 @@ uint64_t FrameSessionReset() {
   g.cameraTier = 0u;
   g.cameraArea = 0u;
   ++g.status.sessionGeneration;
+  game::OcclusionWorldChanged();
   // The host drops the casters of the old map with its scene.
   CastersEndFrame();
   // As the host's tracker: the generation ascends, nothing else changes.

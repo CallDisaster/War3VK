@@ -802,6 +802,16 @@ namespace dxvk {
                                const War3WorldCameraState& camera,
                                uint64_t frameSerial);
         void pollGroundProbe();
+#ifdef _WIN64
+    public:
+        // The render host: the world's depth of this frame, sampled by compute
+        // shaders at this point of the list.
+        std::function<void(const Rc<DxvkCommandList>&, const Rc<DxvkImageView>&,
+            const War3WorldCameraState&)> proxyDepthTap;
+        // From the sun, as the shadows of the last frame were cast.
+        const Vector4& proxyShadowDirection() const { return m_csmData.lightDirection; }
+    private:
+#endif
 
         // Motion Vector Buffer（用于 ShadowTAA / 未来全屏 TAA）
         // 说明：当前阶段仅提供“相机运动向量”（基于深度 + prevViewProj 重投影）。

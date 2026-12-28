@@ -119,6 +119,7 @@ d3d9_src = [
   'war3/game/war3_geoset_rings.cpp',
   'war3/game/war3_bone_pool.cpp',
   'war3/game/war3_far_doodads.cpp',
+  'war3/game/war3_occlusion_cull.cpp',
   'war3/japi/war3_module_loader.cpp',
   'war3/core/war3_memory.cpp',
   'war3/core/war3_crash_handler.cpp',
@@ -758,6 +759,10 @@ test('war3_camera_limits', war3_camera_limits_test, timeout : 30)
 war3_water_flow_test = executable('war3_water_flow_test', 'war3/render/tests/war3_water_flow_test.cpp',
   include_directories : [ dxvk_include_path ], install : false)
 test('war3_water_flow', war3_water_flow_test, timeout : 30)
+
+war3_occlusion_view_test = executable('war3_occlusion_view_test', 'war3/platform/tests/war3_occlusion_view_test.cpp',
+  include_directories : [ dxvk_include_path ], install : false)
+test('war3_occlusion_view', war3_occlusion_view_test, timeout : 90)
 
 war3_water_mirror_test = executable('war3_water_mirror_test', 'war3/render/tests/war3_water_mirror_test.cpp',
   include_directories : [ dxvk_include_path ], install : false)

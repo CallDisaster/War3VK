@@ -9,10 +9,12 @@ namespace warvk::cinema { class NextGenRuntime; }
 #include <d3d9.h>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "shadow_outcome.h"
 #include "shadow_host_services.h"
+#include "../../../src/d3d9/d3d9_war3_scene.h"
 #include "../../../src/d3d9/war3/effects/war3_shadow_scene.h"
 #include "../../../src/dxvk/dxvk_buffer.h"
 #include "../../../src/dxvk/dxvk_cmdlist.h"
@@ -71,6 +73,12 @@ public:
       bool inPlaceWater, uint64_t& skippedWaterPasses, cinema::NextGenRuntime* cinematic,
       uint64_t frameSerial, uint64_t mapEpoch, uint64_t deviceEpoch, uint64_t presents,
       bool evidenceRing, shadowhost::CasterBoundsCounts& boundsCounts);
+  // Asked with the depth of the next run(), where the pass copies it anyway.
+  void setDepthTap(std::function<void(const dxvk::Rc<dxvk::DxvkCommandList>&, const dxvk::Rc<dxvk::DxvkImageView>&,
+      const dxvk::War3WorldCameraState&)> tap);
+  // From the sun, as the shadows were cast.
+  std::array<float, 3> shadowDirection() const;
+  static dxvk::War3WorldCameraState worldCamera(const dxvk::war3::effects::scene::FramePacket& packet, uint64_t frameSerial);
   // The frame ended without a run: its casters go with it.
   void endFrame();
   void readPresentedCounters(uint64_t present, shadowhost::CasterBoundsCounts& counts);

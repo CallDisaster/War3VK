@@ -388,6 +388,8 @@ struct ShadowBeforeUi::State {
   fx::ShadowCasterPool pool;
   uint64_t vertexHits = 0, indexHits = 0, reusedBytes = 0;
   uint32_t gamePid = 0;
+  std::function<void(const dxvk::Rc<dxvk::DxvkCommandList>&, const dxvk::Rc<dxvk::DxvkImageView>&,
+      const dxvk::War3WorldCameraState&)> depthTap;
   diag::CasterSettingsView classView;
   ShadowGpuTimers timers;
   uint64_t serial = 0, map = 0, deviceId = 0;
@@ -411,6 +413,23 @@ struct ShadowBeforeUi::State {
 
 ShadowBeforeUi::ShadowBeforeUi(const dxvk::Rc<dxvk::DxvkDevice>& device, uint32_t gamePid)
   : m_state(std::make_unique<State>(device)) { m_state->gamePid = gamePid; }
+
+void ShadowBeforeUi::setDepthTap(std::function<void(const dxvk::Rc<dxvk::DxvkCommandList>&,
+    const dxvk::Rc<dxvk::DxvkImageView>&, const dxvk::War3WorldCameraState&)> tap) {
+  m_state->depthTap = std::move(tap);
+}
+
+std::array<float, 3> ShadowBeforeUi::shadowDirection() const {
+  if (!m_state->pass)
+    return {};
+  const auto& light = m_state->pass->proxyShadowDirection();
+  return {light.x, light.y, light.z};
+}
+
+dxvk::War3WorldCameraState ShadowBeforeUi::worldCamera(const fx::scene::FramePacket& packet, uint64_t frameSerial) {
+  return packet.hasCamera ? fx::ShadowWorldCamera(packet.camera, uint32_t(frameSerial % 3u), frameSerial)
+      : dxvk::War3WorldCameraState();
+}
 
 ShadowBeforeUi::~ShadowBeforeUi() {
   Audit().summary("end");
@@ -587,7 +606,9 @@ ShadowOutcome ShadowBeforeUi::run(const dxvk::Rc<dxvk::DxvkCommandList>& list,
       if (index % 2) film.stop(pass); else film.start(pass);
     });
   s.pass->proxyOmittedParts().swap(s.omittedParts);
+  s.pass->proxyDepthTap = std::exchange(s.depthTap, nullptr);
   m_state->pass->Run(list, input);
+  s.pass->proxyDepthTap = nullptr;
   if(cinematic && cinematic->preWaterDone && cinematic->gltf.direct)
     cinematic->gltf.direct->resolve(cinematic->gpu,color,cinematic->timers);
   if (cinematic && cinematic->timers) s.pass->setFilmTimestampWriter(nullptr,nullptr);

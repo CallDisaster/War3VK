@@ -10,6 +10,7 @@
 #include "war3_capture_destination.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <condition_variable>
@@ -529,7 +530,16 @@ bool HasPendingFrameCaptureRequest() {
   const std::string& requestPath = GetFrameCaptureRequestPath();
   if (requestPath.empty())
     return false;
-  return GetFileAttributesA(requestPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+  // Asked in every frame, and the answer costs a system call into the file
+  // system: a request may wait a tenth of a second.
+  static std::atomic<uint64_t> next = 0u;
+  const uint64_t now = GetTickCount64();
+  if (now < next.load(std::memory_order_relaxed))
+    return false;
+  if (GetFileAttributesA(requestPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+    return true;
+  next.store(now + 100u, std::memory_order_relaxed);
+  return false;
 }
 
 namespace {

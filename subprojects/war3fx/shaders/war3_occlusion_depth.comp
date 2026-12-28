@@ -1,0 +1,68 @@
+#version 460
+
+// The farthest surface of each cell of a small grid over the world's view, as
+// distance from the eye (clip w). The game leaves out what lies behind all of
+// them (src/d3d9/war3/platform/war3_occlusion_view.h). Behind that grid, a
+// second one of the mirrored picture (half the size, the same view): only
+// where the water can be seen, 0 elsewhere.
+
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_scalar_block_layout : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2DArray s_depth;
+layout(set = 0, binding = 1, scalar) writeonly buffer Cells { float o_cells[]; };
+layout(set = 0, binding = 2) uniform texture2DArray s_mirror;
+
+layout(push_constant, scalar) uniform PushData {
+  ivec4 p_viewport;   // x, y, width, height in texels
+  uvec2 p_grid;
+  float p_minZ;
+  float p_inverseRange;
+  float p_scale;      // w = p_scale / (z - p_offset)
+  float p_offset;
+  vec3 p_plane;       // the water's 1 / w at (x, y, 1) of the view
+  uint p_water;       // where its cells begin; 0 without a mirrored picture
+} pc;
+
+const float Open = 1.0e30;
+
+float distanceOf(float depth) {
+  float z = (depth - pc.p_minZ) * pc.p_inverseRange;
+  float w = pc.p_scale / (z - pc.p_offset);
+  return !(z < 0.999999) || !(w > 0.0) || !(w < Open) ? Open : w;
+}
+
+void main() {
+  uvec2 cell = gl_GlobalInvocationID.xy;
+  if (any(greaterThanEqual(cell, pc.p_grid)))
+    return;
+
+  // Every texel the cell touches, also in part.
+  uvec2 size = uvec2(pc.p_viewport.zw);
+  ivec2 from = ivec2((cell * size) / pc.p_grid);
+  ivec2 to = ivec2(((cell + 1u) * size + pc.p_grid - 1u) / pc.p_grid);
+  ivec2 last = textureSize(s_mirror, 0).xy - 1;
+  float far = 0.0, image = 0.0;
+  bool water = false;
+  for (int y = from.y; y < to.y; ++y)
+    for (int x = from.x; x < to.x; ++x) {
+      ivec2 at = pc.p_viewport.xy + ivec2(x, y);
+      float depth = texelFetch(s_depth, ivec3(at, 0), 0).r;
+      far = max(far, depth);
+      if (pc.p_water == 0u)
+        continue;
+      vec2 ndc = (vec2(x, y) + 0.5) * 2.0 / vec2(size) - 1.0;
+      float inverse = dot(pc.p_plane, vec3(ndc.x, -ndc.y, 1.0));
+      if (inverse > 0.0 && distanceOf(depth) >= 0.99 / inverse - 2.0) {
+        water = true;
+        image = max(image, texelFetch(s_mirror, ivec3(min(at / 2, last), 0), 0).r);
+      }
+    }
+
+  uint index = cell.y * pc.p_grid.x + cell.x;
+  o_cells[index] = distanceOf(far);
+  if (pc.p_water != 0u)
+    o_cells[pc.p_water + index] = water ? distanceOf(image) : 0.0;
+}

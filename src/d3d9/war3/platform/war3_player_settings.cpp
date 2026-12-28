@@ -71,6 +71,7 @@ const Field kFields[] = {
     F_BOOL("Shadows.PointLights", shadows.pointLightsEnabled),
     F_BOOL("Shadows.PointShadows", shadows.pointShadowEnabled),
     F_BOOL("PostFx.Enabled", postFx.enabled),
+    F_BOOL("Performance.OcclusionCulling", occlusionCulling),
 
     // 被遮挡描边
     F_BOOL("Outline.Enabled", occludedOutline.enabled),

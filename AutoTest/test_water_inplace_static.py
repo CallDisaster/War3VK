@@ -60,8 +60,9 @@ class InPlaceWater(unittest.TestCase):
             with self.subTest(op=op):
                 # The dispatch case itself (an earlier switch lists the same ops without a body).
                 dispatch = body(apply, f"case d9::Op::{op}:{{")
-                # The game's own pipeline draws the models: only those batches name what the water mirrors.
-                draw = (f"if (waterMask | mirrorMask) gpu->{masked},casterSpans.data(),waterMask,mirrorMask,groundMask);" if "Fixed" in op
+                # The game's own pipeline draws the models and the ground: only those batches name what the
+                # water mirrors and which blended ground still hides what is behind it.
+                draw = (f"if (waterMask | mirrorMask | solidMask) gpu->{masked},casterSpans.data(),waterMask,mirrorMask,groundMask,solidMask);" if "Fixed" in op
                         else f"if (waterMask) gpu->{masked},casterSpans.data(),waterMask);")
                 self.assertLess(dispatch.index(draw), dispatch.index("if(annotated)deliverAnnotations("))
                 self.assertIn("else gpu->draw", dispatch)

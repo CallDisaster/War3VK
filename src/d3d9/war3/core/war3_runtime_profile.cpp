@@ -1,6 +1,7 @@
 #include "war3_runtime_profile.h"
 
 #include "war3_internal_test_config.h"
+#include "../platform/war3_proxy_mode.h"
 
 #include "../../util/util_env.h"
 
@@ -285,6 +286,11 @@ bool IsWar3RuntimeModuleEnabled(War3RuntimeModule module) {
 }
 
 bool IsWar3RuntimeModuleDisabled(War3RuntimeModule module) {
+  // Only the in-process renderer reads the models' and the draws' registries.
+  // Asked at each call: the start may still fall back to in process, before
+  // the first device and with it before the first of their hooks.
+  if (module == War3RuntimeModule::SemanticData && proxy::Requested())
+    return true;
   return (GetWar3RuntimeConfig().effectiveDisabledMask & ModuleBit(module)) !=
          0u;
 }

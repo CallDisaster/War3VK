@@ -1409,6 +1409,10 @@ void War3ShadowReceiverPass::copyDepth(const Rc<DxvkCommandList> &ctx,
 
   ctx->track(srcDepthView->image(), DxvkAccess::Read);
   ctx->track(m_depthCopy, DxvkAccess::Write);
+#ifdef _WIN64
+  if (probeCamera && proxyDepthTap)
+    proxyDepthTap(ctx, m_depthCopyView, *probeCamera);
+#endif
 }
 
 void War3ShadowReceiverPass::recordGroundProbe(

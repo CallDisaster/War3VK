@@ -32,6 +32,8 @@ public:
                    uint32_t width, uint32_t height);
   void resetTargets();
   const Rc<dxvk::DxvkImageView>& picture() const { return m_sampled; }
+  // Its depth, once it is drawn in this frame.
+  Rc<dxvk::DxvkImageView> depthPicture() const { return m_drawn ? m_depthSampled : nullptr; }
 
   // The game's view of the world mirrored at the plane (row vectors).
   static void mirrorView(D3DMATRIX& view, float height);
@@ -41,7 +43,7 @@ public:
   static void scale(dxvk::DxvkViewport& viewport);
 
 private:
-  Rc<dxvk::DxvkImageView> m_color, m_sampled, m_depth;
+  Rc<dxvk::DxvkImageView> m_color, m_sampled, m_depth, m_depthSampled;
   uint32_t m_width = 0, m_height = 0;
   bool m_drawn = false;
   std::chrono::steady_clock::time_point m_tick = std::chrono::steady_clock::now();
