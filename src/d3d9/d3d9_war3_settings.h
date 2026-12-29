@@ -578,6 +578,9 @@ struct War3RenderSettings {
   // 64-bit rendering: the game leaves out what the last pictures hide
   // (war3/game/war3_occlusion_cull.h).
   bool occlusionCulling = true;
+  // Units just outside the view stay in the drawing list while their shadow
+  // falls into it (war3/game/war3_offscreen_shadows.h).
+  bool offscreenShadows = true;
 
   // The game's ring of bone matrices, in times its own 30,000
   // (war3/game/war3_bone_pool.h). Read once, when the game starts.

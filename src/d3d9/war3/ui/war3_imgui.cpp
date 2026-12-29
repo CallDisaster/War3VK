@@ -1591,6 +1591,10 @@ void War3Imgui::drawDebugWindow() {
             ImGui::SetTooltip("被山、墙或建筑完全挡住的地形和装饰物不再交给游戏绘制，低视角下帧数更高。"
                               "\n影子或倒影看得见的物体照常绘制。");
         }
+        ImGui::Checkbox("保留画面外单位的影子", &settings.offscreenShadows);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("单位走出画面后，只要影子还落在画面里就继续更新，影子也离开画面才清理。"
+                            "\n关掉就和以前一样：单位一出画面，影子立刻消失。");
         {
           static constexpr uint32_t scales[] = {1u, 2u, 4u, 8u, 16u};
           static constexpr const char* names[] = {"原版（会撕裂）", "2 倍", "4 倍（默认）", "8 倍", "16 倍"};

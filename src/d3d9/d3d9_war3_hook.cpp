@@ -30,6 +30,7 @@
 #include "war3/hooks/war3_hook_jass.h"
 #include "war3/hooks/war3_hook_address_book.h"
 #include "war3/core/war3_game_identity.h"
+#include "war3/game/war3_offscreen_shadows.h"
 #include "war3/hooks/war3_hook_lifecycle.h"
 #include "war3/hooks/war3_hook_render.h"
 #include "war3/hooks/war3_hook_shadow.h"
@@ -654,6 +655,7 @@ void ActivateWar3Runtime(uintptr_t gameBase, const char *source) {
 
   const auto hooksToken = BeginStartupStage(StartupStage::GameHooksInstall);
   War3Hook::InstallGameHooks(gameBase);
+  war3::game::InstallOffscreenShadows();
   EndStartupStage(StartupStage::GameHooksInstall, hooksToken);
   EndStartupStage(StartupStage::RuntimeActivation, activationToken, 1);
   NoteStartupStage(StartupStage::RuntimeReady);

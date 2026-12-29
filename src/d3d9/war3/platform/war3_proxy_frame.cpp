@@ -9,6 +9,7 @@
 #include "../effects/war3_surface_materials.h"
 #include "../game/war3_ground_hidden.h"
 #include "../game/war3_occlusion_cull.h"
+#include "../game/war3_offscreen_shadows.h"
 #include "war3_proxy_casters.h"
 #include "war3_proxy_diag.h"
 #include "war3_proxy_materials.h"
@@ -431,6 +432,10 @@ void InsertBeforeUi(bool atPresent) {
     g.sun = g.sunCycle.Resolve(&g.settings, War3RenderState::GetGameTime(),
                                std::chrono::steady_clock::now());
     g.haveSun = true;
+    const auto& shadows = g.settings.shadows;
+    const float direction[3] = {g.sun.direction.x, g.sun.direction.y, g.sun.direction.z};
+    game::PublishShadowLight(g.settings.offscreenShadows && shadows.enabled, g.sun.shadowStrength > 0.004f, direction,
+        shadows.pointLightsEnabled && shadows.pointShadowEnabled && shadows.pointShadowMaxLights > 0);
   }
   if (wants.ssao && !Record(scene::SsaoSchema,
                             scene::EncodeSsao(effects::SsaoFromSettings(g.settings.postFx.ssao)),
@@ -676,6 +681,7 @@ void BeginOcclusion() {
 void FrameConnect() {
   DiagConnect();
   game::InstallOcclusionCull();
+  game::InstallOffscreenShadows();
   g.physicalSky = gamesky::load(player::DefaultSettingsPath()).enabled;
   Logger::info(str::format("WarVK proxy mode: physical sky enabled=", int(g.physicalSky)));
   FrameSettingsMailbox();

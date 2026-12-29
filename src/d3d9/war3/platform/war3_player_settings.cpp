@@ -72,6 +72,7 @@ const Field kFields[] = {
     F_BOOL("Shadows.PointShadows", shadows.pointShadowEnabled),
     F_BOOL("PostFx.Enabled", postFx.enabled),
     F_BOOL("Performance.OcclusionCulling", occlusionCulling),
+    F_BOOL("Shadows.FromOutsideView", offscreenShadows),
     F_POW2("Performance.BonePool", bonePoolScale, 1, 16),
 
     // 被遮挡描边
