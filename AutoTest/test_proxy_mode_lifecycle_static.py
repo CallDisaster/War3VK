@@ -64,12 +64,26 @@ class TerminalFacts(unittest.TestCase):
                       between(FRONT, 'HRESULT Device::Reset(D3DPRESENT_PARAMETERS* p){', 'SwapChainMode mode;'))
         self.assertIn('if(hr==D3DERR_DEVICELOST)deliverTerminal();', FRONT)
 
-    def test_the_device_lost_test_switch_is_sandbox_only(self):
-        # The sandbox reproduces 12-18 with it; a player's game must never see it.
-        switch = between(HOST, 'const uint32_t testDeviceLostAtPresent=', '}();')
+    def test_the_host_test_switches_are_sandbox_only(self):
+        # The sandbox reproduces 12-18 and a slow driver with them; a player's game must never see them.
+        switch = between(HOST, 'const auto sandboxTest=', '\n    };')
         self.assertIn('d9::ReadGameProfile()!=d9::GameProfile::Sandbox', switch)
         self.assertIn('d9::RequireIsolatedDesktop()', switch)
         self.assertIn('catch(...){return 0;}', switch)
+        for name in ('DEVICE_LOST_AT_PRESENT', 'INITIALIZE_DELAY_MS'):
+            self.assertEqual(HOST.count('WARVK_D3D9_HOST_TEST_' + name), 1)
+            self.assertIn('sandboxTest("WARVK_D3D9_HOST_TEST_' + name + '")', HOST)
+
+    def test_the_first_reply_may_wait_for_the_graphics_driver(self):
+        # 12-28: a busy machine took 8 s to create the Vulkan device; the front gave up after
+        # 5 s and the game quit without a word. Every other reply keeps 5 s.
+        transport = read('tools/render_host/win32_transport.h')
+        self.assertIn('inline constexpr DWORD DeadlineMs=5000;', transport)
+        self.assertIn('inline constexpr DWORD InitializeReplyMs=25000;', transport)
+        self.assertIn('explicit ReadWindow(DWORD ms=DeadlineMs) noexcept', transport)
+        self.assertIn('const lab::ReadWindow deadline(h.op==d9::Op::Initialize?lab::InitializeReplyMs:lab::DeadlineMs);',
+                      CONNECTION)
+        self.assertIn('const auto call=began+30000;', CONNECTION)
 
     def test_the_exit_code_is_known_before_the_cause_is_published(self):
         watch = between(CONNECTION, 'void watchRing(HANDLE host) {', 'HRESULT contentSend')

@@ -152,7 +152,8 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(m.ARMS, ('peer', 'host', 'host', 'peer'))
         connection = (m.ROOT/'tools/render_host/d3d9_connection.h').read_text('utf-8')
         self.assertIn('childExit=child.wait(5000);', connection)
-        self.assertIn('const lab::ReadWindow deadline;', connection)
+        self.assertIn('const lab::ReadWindow deadline(h.op==d9::Op::Initialize?lab::InitializeReplyMs:lab::DeadlineMs);',
+                      connection)
 
     def test_header_only_explicit_diagnostic_owned_apis(self):
         header = m.HEADER.read_text('utf-8')

@@ -48,6 +48,9 @@ struct IoStats {
 };
 using Packet=std::array<uint8_t,ipc::MaxMessageBytes>;
 inline constexpr DWORD DeadlineMs=5000;
+// The one reply that waits for the graphics driver to start: usually 0.3 s,
+// 8 s was measured on a busy machine. Below the caller's 30 s for the call.
+inline constexpr DWORD InitializeReplyMs=25000;
 uint64_t CreationTime(HANDLE process);
 ipc::Nonce RandomNonce();
 std::wstring NonceText(ipc::Nonce nonce);
@@ -70,7 +73,7 @@ void WriteBytes(HANDLE pipe,HANDLE peer,const uint8_t* data,size_t bytes,IoStats
                 size_t fragmentBytes=ipc::MaxMessageBytes);
 class ReadWindow {
 public:
-  ReadWindow() noexcept : m_until(GetTickCount64() + DeadlineMs) {}
+  explicit ReadWindow(DWORD ms=DeadlineMs) noexcept : m_until(GetTickCount64() + ms) {}
 private:
   friend void ReadExact(HANDLE, HANDLE, uint8_t*, size_t, const ReadWindow&, Stage, IoStats&);
   ULONGLONG m_until;

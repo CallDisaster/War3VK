@@ -234,7 +234,7 @@ public:
             lab::IoStats io;
             lab::WriteBytes(pipe.get(),child.process(),batch.payload.data(),batch.bytes,io);
             const auto replyBegin=admissionProfile?AdmissionClock::now():AdmissionClock::time_point{};
-            const lab::ReadWindow deadline;
+            const lab::ReadWindow deadline(h.op==d9::Op::Initialize?lab::InitializeReplyMs:lab::DeadlineMs);
             lab::ReadExact(pipe.get(),child.process(),replyPacket.data(),d9::ReplyBytes,deadline,lab::Stage::Header,io);
             if(!d9::DecodeReply(h,replyPacket.data(),reply))throw std::runtime_error("D3D9 reply identity");
             lab::ReadExact(pipe.get(),child.process(),replyPacket.data()+d9::ReplyBytes,

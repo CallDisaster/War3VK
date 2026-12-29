@@ -1616,13 +1616,16 @@ int wmain(int argc,wchar_t**argv){
     // D3DERR_DEVICELOST, as a GPU device lost inside a Present does (12-18: the
     // game then only polled TestCooperativeLevel). Admitted only for the
     // sandbox game profile on an isolated desktop; a player's game never is.
-    const uint32_t testDeviceLostAtPresent=[]()->uint32_t{
-      const char* v=std::getenv("WARVK_D3D9_HOST_TEST_DEVICE_LOST_AT_PRESENT");
+    const auto sandboxTest=[](const char* name)->uint32_t{
+      const char* v=std::getenv(name);
       if(!v||!*v)return 0;
       try{if(d9::ReadGameProfile()!=d9::GameProfile::Sandbox)return 0;d9::RequireIsolatedDesktop();}catch(...){return 0;}
       const unsigned long n=std::strtoul(v,nullptr,10);
       return n>0&&n<1000000?uint32_t(n):0;
-    }();
+    };
+    const uint32_t testDeviceLostAtPresent=sandboxTest("WARVK_D3D9_HOST_TEST_DEVICE_LOST_AT_PRESENT");
+    // The same, for a graphics driver that takes this many ms to start.
+    const uint32_t testInitializeDelayMs=sandboxTest("WARVK_D3D9_HOST_TEST_INITIALIZE_DELAY_MS");
     uint32_t testPresents=0;
     if(testDeviceLostAtPresent) {
       std::fprintf(stderr,"D3D9 host test: device lost from present %u\n",testDeviceLostAtPresent);std::fflush(stderr);
@@ -1734,6 +1737,10 @@ int wmain(int argc,wchar_t**argv){
         initializationLogged=true;const auto initStart=GetTickCount64();
         std::fprintf(stderr,"D3D9 host init-apply begin pid=%lu sequence=%llu processElapsedMs=%llu\n",
           GetCurrentProcessId(),h.sequence,initStart-processStart);std::fflush(stderr);
+        if(testInitializeDelayMs) {
+          std::fprintf(stderr,"D3D9 host test: slow start %u ms\n",testInitializeDelayMs);std::fflush(stderr);
+          Sleep(testInitializeDelayMs);
+        }
         try { hr=session->apply(h,request.data()+d9::HeaderBytes,response,bytes); }
         catch(...) {
           std::fprintf(stderr,"D3D9 host init-apply exception elapsedMs=%llu\n",GetTickCount64()-initStart);
