@@ -12,7 +12,7 @@ import zipfile
 from package_v122_release_candidate import identity, pe_tables, create_text
 from release_v122_package_audit import _pe_identity
 
-VERSION = '1.31.04'
+VERSION = '1.31.05'
 # Since 1.30 the player package carries the 64-bit renderer: with WarVK/x64 beside
 # d3d9.dll the product starts it by itself (src/d3d9/war3/platform/war3_proxy_auto.cpp).
 X64 = 'WarVK/x64'
@@ -31,6 +31,7 @@ PLAYER_SOURCES = {
     'WarVK_UnlockD3D9.cmd': 'tools/player/WarVK_UnlockD3D9.cmd',
     'WarVK_EvidenceStart.cmd': 'tools/player/WarVK_EvidenceStart.cmd',
 }
+# 1.31.05 ships the front of 1.31.04 as it is: none of its sources changed since.
 # The x86 front end of the renderer for 1.31.04, built 2026-12-29 from f8a0269 with the
 # factory-clear gate's command. It replaces the file of 1.31.02 and 1.31.03 (F2AA2CA1...A6718A):
 # the reply to Initialize, which waits for the graphics driver, may take 25 s instead of 5 s.
@@ -158,7 +159,7 @@ def package(root, build, out, manifest_name, front, host_receipt):
             if identity(root / name) != expected:
                 raise ValueError('Runtime source not represented by build: ' + name)
     if identity(Path(front))['sha256'] != FRONT_SHA256:
-        raise ValueError('Front end is not the frozen 1.31.04 file')
+        raise ValueError('Front end is not the frozen 1.31.04/1.31.05 file')
     host_build = json.loads(Path(host_receipt).read_text(encoding='utf-8'))
     host_dir = Path(host_build.get('build', '')).resolve()
     if not (host_build.get('ok') is True and host_build.get('sourcesPreserved') is True
@@ -253,7 +254,7 @@ if __name__ == '__main__':
     parser.add_argument('--build-root', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--manifest', default='source-release-1.json')
-    parser.add_argument('--front', type=Path, required=True, help='the frozen 1.31.04 warvk-d3d9-front.dll (unstripped)')
+    parser.add_argument('--front', type=Path, required=True, help='the frozen 1.31.04/1.31.05 warvk-d3d9-front.dll (unstripped)')
     parser.add_argument('--host-receipt', type=Path, required=True,
                         help='receipt.json of run_render_host_candidate_build.py run in the frozen source')
     args = parser.parse_args()

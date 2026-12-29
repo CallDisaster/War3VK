@@ -1,10 +1,16 @@
-# WarVK 1.31.04
+# WarVK 1.31.05
 
 [简体中文](README_CN.md) · [Changelog](CHANGELOG.md) · [Map-author API](WarVK/README.md) · [Downloads](https://github.com/CallDisaster/War3VK/releases/latest)
 
 WarVK enhances **Warcraft III 1.27a (32-bit)** using a DXVK-derived D3D9-to-Vulkan backend. It adds directional/point shadows, volumetric lighting, local fog, post-processing, diagnostics and a bounded JASS API, without changing map gameplay. Since 1.30 the Vulkan renderer runs in a separate 64-bit process by default, which gives the game's own 32-bit address space about 500 MiB back.
 
-## Changes in 1.31.04
+## Changes in 1.31.05
+
+- **Missing and half-drawn effects, fixed.** In 1.31.04, shields, auras and buffs attached to units stopped in the first moment of their animation whenever the camera was away from the middle of the map. Both rendering modes were affected; updating from 1.31.04 is recommended.
+- **Shadows from outside the picture, completed.** Doodads keep their shadows too, and buildings enlarged by scaling no longer vanish early.
+- **The stock World Editor no longer shows black views.** With `d3d9.dll` in the game's folder, the editor is handed Windows' own Direct3D 9. See the [changelog](CHANGELOG.md).
+
+### Earlier in 1.31.04
 
 - **A unit that walks out of the picture no longer takes its shadow along at once.** While the shadow still falls into the picture it keeps moving with the unit, and goes when it leaves the picture itself. Units, buildings, items, effects and trees, in both rendering modes; "保留画面外单位的影子" in the Ctrl+F1 panel switches it off (`Shadows.FromOutsideView`).
 - **Shadows stay when the camera is raised.** Three causes, each enough to lose every shadow, are fixed: a fixed range, too many casters, and the single-process mode running out of shadow memory. The last one also makes that mode faster in ordinary views (202 → 275 fps on Sunken City at the default camera).
