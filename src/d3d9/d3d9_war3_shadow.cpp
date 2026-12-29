@@ -2047,14 +2047,8 @@ Matrix4 MakeLookAtLH(const Vector4 &eye, const Vector4 &target,
 
 uint64_t War3ShadowWorkloadVertexCount(
     const War3ShadowCasterDraw& draw) noexcept {
-  if (!draw.indexed)
-    return draw.vertexCount;
-  if (draw.numVertices != 0u)
-    return draw.numVertices;
-  if (draw.vertexCount != 0u)
-    return draw.vertexCount;
-  // A missing indexed vertex hint must not make the workload look free.
-  return draw.indexCount;
+  return war3::render::War3GpuWorkloadDrawVertices(
+      draw.indexed, draw.vertexCount, draw.numVertices, draw.indexCount);
 }
 
 bool AddWar3ShadowWorkloadDraw(
@@ -11736,6 +11730,24 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
 #endif
       const bool renderedShadowMap = (!proxyLayerCycle || hasCandidateCsm) &&
           renderShadowMap(ctx, input, &replayDraws);
+      // All casters are here and still the frame gets no shadows: say why.
+      if (producerCompleteForFrame &&
+          (m_workloadGovernorRejectedThisFrame || m_replayValidationFailedThisFrame)) {
+        static uint32_t s_refused = 0u;
+        if ((s_refused++ % 600u) == 0u && s_refused < 24000u) {
+          const auto& cost = m_gpuWorkloadGovernor.diagnostics();
+          const auto& sun = cost.consumers[0].requested;
+          Logger::info(str::format("War3Shadow: shadow map refused, ",
+              m_workloadGovernorRejectedThisFrame ? "over the workload limit" : "a caster's data does not hold",
+              " frame=", input.frameSerial, " casters=", replayCasterCount,
+              " draws=", sun.draws, "/", cost.limits.maxDraws,
+              " vertices=", sun.vertices, "/", cost.limits.maxVertices,
+              " indices=", sun.indices, "/", cost.limits.maxIndices,
+              " reason=", m_workloadGovernorRejectedThisFrame
+                  ? cost.lastRejectReason : reconciliation.replayValidationLastReason,
+              " times=", s_refused));
+        }
+      }
       if (renderedShadowMap && (producerCompleteForFrame || proxySubset) &&
           !m_replayValidationFailedThisFrame &&
           !m_workloadGovernorRejectedThisFrame) {

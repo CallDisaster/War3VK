@@ -31,11 +31,12 @@ struct War3GpuWorkloadCost {
 };
 
 struct War3GpuWorkloadLimits {
-  // These limits admit the historical 4 x 8192 directional replay ceiling,
-  // but prevent optional volume/point consumers from multiplying it towards
-  // the old 245k-draw algebraic upper bound. Vertex/index limits independently
-  // catch a small number of exceptionally large draws.
-  uint64_t maxDraws = 32768u;
+  // These limits admit every caster a frame may have (CasterFrameRecordLimit,
+  // 16384) in all four cascades, but prevent optional volume/point consumers
+  // from multiplying it towards the old 245k-draw algebraic upper bound.
+  // Vertex/index limits independently catch a small number of exceptionally
+  // large draws.
+  uint64_t maxDraws = 65536u;
   uint64_t maxVertices = 64ull * 1024ull * 1024ull;
   uint64_t maxIndices = 192ull * 1024ull * 1024ull;
 
@@ -43,6 +44,22 @@ struct War3GpuWorkloadLimits {
     return maxDraws != 0u && maxVertices != 0u && maxIndices != 0u;
   }
 };
+
+/**
+ * The vertices one draw can cost. `numVertices` of an indexed draw is the range
+ * its storage covers: a caster that keeps the game's vertex ring reports the
+ * whole ring (32768) for a part of a few hundred. It never uses more of them
+ * than it has indices.
+ */
+constexpr uint64_t War3GpuWorkloadDrawVertices(
+    bool indexed, uint32_t vertexCount, uint32_t numVertices,
+    uint32_t indexCount) noexcept {
+  if (!indexed)
+    return vertexCount;
+  const uint32_t range = numVertices != 0u ? numVertices : vertexCount;
+  // A missing vertex hint must not make the workload look free.
+  return range != 0u && range < indexCount ? range : indexCount;
+}
 
 struct War3GpuWorkloadConsumerDiagnostics {
   War3GpuWorkloadCost requested = {};

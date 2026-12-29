@@ -48,6 +48,41 @@ void TestCheckedArithmetic() {
         "draw-cost overflow poisons the complete request");
 }
 
+void TestDrawVertices() {
+  using dxvk::war3::render::War3GpuWorkloadDrawVertices;
+  Check(War3GpuWorkloadDrawVertices(false, 300u, 0u, 0u) == 300u,
+        "a draw without indices costs its vertices");
+  Check(War3GpuWorkloadDrawVertices(true, 0u, 120u, 600u) == 120u,
+        "an indexed draw costs the vertices it names");
+  Check(War3GpuWorkloadDrawVertices(true, 0u, 32768u, 470u) == 470u,
+        "a kept vertex ring does not count as the draw's vertices");
+  Check(War3GpuWorkloadDrawVertices(true, 90u, 0u, 600u) == 90u &&
+            War3GpuWorkloadDrawVertices(true, 0u, 0u, 600u) == 600u,
+        "a missing range is never free");
+
+  // 1,500 units in the single process: 2,616 shadow draws, 1.2 million indices,
+  // most of the parts with the whole ring as their range.
+  War3GpuWorkloadCost cost = {};
+  for (uint32_t i = 0u; i < 2616u; ++i)
+    War3GpuWorkloadGovernor::addRepeatedDraw(
+        cost, 1u, War3GpuWorkloadDrawVertices(true, 0u, 32768u, 470u), 470u);
+  War3GpuWorkloadGovernor governor;
+  governor.beginFrame(1u);
+  Check(governor.tryReserve(War3GpuWorkloadConsumer::DirectionalCsm, 2616u,
+                            cost),
+        "a crowd keeps its shadows");
+
+  // Every caster a frame may have, in every cascade.
+  War3GpuWorkloadCost most = {};
+  Check(War3GpuWorkloadGovernor::addRepeatedDraw(most, 4u * 16384u, 400u,
+                                                 900u),
+        "the largest frame builds");
+  governor.beginFrame(2u);
+  Check(governor.tryReserve(War3GpuWorkloadConsumer::DirectionalCsm, 65536u,
+                            most),
+        "the caster limit fits in the workload");
+}
+
 void TestAtomicReservation() {
   War3GpuWorkloadLimits limits = {};
   limits.maxDraws = 10u;
@@ -211,6 +246,7 @@ void TestPointLastCompleteOwnership() {
 
 int main() {
   TestCheckedArithmetic();
+  TestDrawVertices();
   TestAtomicReservation();
   TestProvisionalReservationRollback();
   TestIndependentLimitsAndFrameReset();
