@@ -22,6 +22,12 @@ static std::atomic<IDeviceServices*> s_activeDeviceServices{ nullptr };
 // render hook is executing. Keep publication exclusion across the complete
 // callback without deadlocking that same render thread.
 static std::recursive_mutex s_activePublicationMutex;
+// For a reader that must not wait for the game's thread. That thread holds
+// the lock above while it draws the world, and in there it can wait for the
+// command stream thread (a full staging ring, a busy resource): were the
+// command stream thread to want the same lock, neither would ever move again.
+// Taken last, and only to revoke the services or to read their atomics.
+static std::mutex s_activeDiagnosticsMutex;
 static std::shared_ptr<War3RenderSettingsMailbox> s_activeSettingsMailbox;
 // True while PublishProxyDeviceServices is in effect (guarded by the
 // publication mutex).
@@ -96,6 +102,12 @@ void PublishActiveDeviceLocked(D3D9DeviceEx* device) {
         std::memory_order_release);
 }
 
+void RevokeActiveDeviceServicesLocked() {
+    // A reader that found the services is done with them after this.
+    std::lock_guard<std::mutex> lock(s_activeDiagnosticsMutex);
+    s_activeDeviceServices.store(nullptr, std::memory_order_release);
+}
+
 } // namespace
 
 void PublishActiveDeviceAfter(
@@ -117,7 +129,7 @@ bool ClearActiveDeviceIfCurrent(D3D9DeviceEx* device) {
         &s_activeSettingsMailbox,
         std::shared_ptr<War3RenderSettingsMailbox>{},
         std::memory_order_release);
-    s_activeDeviceServices.store(nullptr, std::memory_order_release);
+    RevokeActiveDeviceServicesLocked();
     s_activeDevice.store(nullptr, std::memory_order_release);
     return true;
 }
@@ -144,7 +156,7 @@ bool ClearProxyDeviceServices(IDeviceServices* services) {
         &s_activeSettingsMailbox,
         std::shared_ptr<War3RenderSettingsMailbox>{},
         std::memory_order_release);
-    s_activeDeviceServices.store(nullptr, std::memory_order_release);
+    RevokeActiveDeviceServicesLocked();
     s_proxyServicesPublished = false;
     return true;
 }
@@ -176,6 +188,18 @@ bool RunWithActiveDeviceServices(
         return false;
     if (transaction)
         transaction(*device);
+    return true;
+}
+
+bool QueryActiveDeviceDiagnostics(
+    War3ShadowLifecycleDiagnostics& lifecycle, int64_t& deviceStatus) {
+    std::lock_guard<std::mutex> lock(s_activeDiagnosticsMutex);
+    const auto* const device =
+        s_activeDeviceServices.load(std::memory_order_acquire);
+    if (device == nullptr)
+        return false;
+    lifecycle = device->QueryWar3ShadowLifecycleDiagnostics();
+    deviceStatus = device->QueryWar3DeviceStatus();
     return true;
 }
 

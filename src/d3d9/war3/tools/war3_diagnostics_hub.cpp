@@ -940,15 +940,16 @@ void RecordGpuFlightFrame(uint64_t frameSerial) {
   frame.exactIndexDomainOversizeFallbackCount =
       cpuSpan.exactIndexDomainOversizeFallbackCount;
   frame.arenaFrameIncomplete = arena.frameIncomplete;
-  dxvk::war3::RunWithActiveDeviceServices(
-      [&](dxvk::war3::IDeviceServices& device) {
-    const auto lifecycle = device.QueryWar3ShadowLifecycleDiagnostics();
+  // On the command stream thread: nothing here may wait for the game's.
+  War3ShadowLifecycleDiagnostics lifecycle = {};
+  int64_t deviceStatus = 0;
+  if (dxvk::war3::QueryActiveDeviceDiagnostics(lifecycle, deviceStatus)) {
     frame.shadowMapEpoch = lifecycle.currentMapEpoch;
     frame.shadowMapResetRequestedSerial = lifecycle.requestedResetSerial;
     frame.shadowMapResetAppliedSerial = lifecycle.appliedResetSerial;
     frame.shadowMapTransitionState = lifecycle.transitionState;
-    frame.queueResult = device.QueryWar3DeviceStatus();
-  });
+    frame.queueResult = deviceStatus;
+  }
   frame.queueSubmittedSerial = arena.submittedSerial;
   frame.queueCompletedSerial = arena.completedSerial;
 
@@ -1485,10 +1486,10 @@ War3RuntimeStatusShadowSnapshot BuildShadowSnapshot() {
       replayDiagnostics.validatedCasterCount;
   summary.shadowReplayDrawnCasterCount = replayDiagnostics.drawnCasterCount;
   summary.shadowReplayLastRejectReason = replayDiagnostics.lastRejectReason;
-  dxvk::war3::RunWithActiveDeviceServices(
-      [&](dxvk::war3::IDeviceServices& device) {
-    summary.queueLastResult = device.QueryWar3DeviceStatus();
-    const auto lifecycle = device.QueryWar3ShadowLifecycleDiagnostics();
+  War3ShadowLifecycleDiagnostics lifecycle = {};
+  int64_t deviceStatus = 0;
+  if (dxvk::war3::QueryActiveDeviceDiagnostics(lifecycle, deviceStatus)) {
+    summary.queueLastResult = deviceStatus;
     summary.shadowMapResetRequestedSerial = lifecycle.requestedResetSerial;
     summary.shadowMapResetAppliedSerial = lifecycle.appliedResetSerial;
     summary.shadowMapEpoch = lifecycle.currentMapEpoch;
@@ -1514,7 +1515,7 @@ War3RuntimeStatusShadowSnapshot BuildShadowSnapshot() {
         lifecycle.pendingProducerRejectCount;
     summary.shadowMapTransitionState = lifecycle.transitionState;
     summary.shadowMapProducerReady = lifecycle.producerReady;
-  });
+  }
   summary.shadowEvidenceRetentionRevision =
       s_shadowEvidenceRetentionRevision.load(std::memory_order_acquire);
   summary.shadowEvidenceCollectorAttached =

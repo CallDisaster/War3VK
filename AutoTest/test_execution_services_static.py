@@ -110,7 +110,7 @@ class ExecutionServicesContracts(unittest.TestCase):
         self.assertLess(publish.index('s_activeDevice.store(device,'),
                         publish.index('s_activeDeviceServices.store(device,'))
         clear = between(WAR3, 'bool ClearActiveDeviceIfCurrent(D3D9DeviceEx* device) {', 'bool IsActiveDevice(')
-        self.assertLess(clear.index('s_activeDeviceServices.store(nullptr,'),
+        self.assertLess(clear.index('RevokeActiveDeviceServicesLocked();'),
                         clear.index('s_activeDevice.store(nullptr,'))
         run = between(WAR3, 'bool RunWithActiveDeviceServices(', 'bool HasActivePipeline()')
         self.assertIn('std::lock_guard<std::recursive_mutex> lock(s_activePublicationMutex);', run)
@@ -128,12 +128,32 @@ class ExecutionServicesContracts(unittest.TestCase):
         self.assertIn('RunWithActiveDeviceServices([&](IDeviceServices& device) {', validation)
         self.assertNotIn('D3D9DeviceEx', validation)
 
+    def test_command_stream_thread_never_waits_for_the_game_thread(self):
+        # The game's thread holds the publication lock while it draws the world and can wait for
+        # the command stream thread in there. A pass or the flight recorder that took the same
+        # lock froze the single process for good (1.21.00 to 1.31.03, a crowd of 1,500 units).
+        for name, text in [('hub', HUB)] + [
+                (p.name, p.read_text(encoding='utf-8'))
+                for p in sorted((ROOT / 'src/d3d9').glob('d3d9_war3_*.cpp'))
+                if p.name != 'd3d9_war3_hook.cpp']:
+            for taker in ('RunWithActiveDevice', 'HasActivePipeline(', 's_activePublicationMutex',
+                          'RequestActiveDeviceShadowMapResetOrCpuFallback('):
+                self.assertNotIn(taker, text, name)
+        query = between(WAR3, 'bool QueryActiveDeviceDiagnostics(', 'bool HasActivePipeline()')
+        self.assertIn('std::lock_guard<std::mutex> lock(s_activeDiagnosticsMutex);', query)
+        self.assertNotIn('s_activePublicationMutex', query)
+        # Both reads are atomics: the small lock is never held across a wait.
+        self.assertEqual(query.count('device->'), 2)
+        revoke = between(WAR3, 'void RevokeActiveDeviceServicesLocked() {', '} // namespace')
+        self.assertIn('std::lock_guard<std::mutex> lock(s_activeDiagnosticsMutex);', revoke)
+        self.assertEqual(WAR3.count('s_activeDeviceServices.store(nullptr,'), 1)
+        self.assertEqual(WAR3.count('    RevokeActiveDeviceServicesLocked();'), 2)
+
     def test_data_layer_callers_hold_no_concrete_device(self):
         for name, text in (('hub', HUB), ('test api', TEST_API)):
             self.assertNotIn('D3D9DeviceEx', text, name)
             self.assertNotIn('RunWithActiveDevice(', text, name)
-        self.assertEqual(HUB.count('dxvk::war3::RunWithActiveDeviceServices('), 2)
-        self.assertEqual(HUB.count('device.QueryWar3DeviceStatus()'), 2)
+        self.assertEqual(HUB.count('dxvk::war3::QueryActiveDeviceDiagnostics('), 2)
         self.assertEqual(TEST_API.count('dxvk::war3::RunWithActiveDeviceServices('), 2)
         # The render hook keeps two concrete-device transactions: the queue takeover (phase 3)
         # and, since 1.31.00, the editor live link's camera read (transforms and viewport only,

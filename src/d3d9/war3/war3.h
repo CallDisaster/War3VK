@@ -88,6 +88,11 @@ bool RunWithActiveDevice(
 // device and to d3d9_device.cpp.
 bool RunWithActiveDeviceServices(
     const std::function<void(IDeviceServices&)>& transaction);
+// The published device's status and shadow lifecycle numbers. The only one of
+// these the command stream thread may call: the transactions above wait for
+// the game's thread, which may be waiting for the command stream thread.
+bool QueryActiveDeviceDiagnostics(
+    War3ShadowLifecycleDiagnostics& lifecycle, int64_t& deviceStatus);
 bool RunWithActiveDevicePublication(
     D3D9DeviceEx* expected, const std::function<void()>& transaction);
 // Proxy mode (platform/war3_proxy_mode.h): the device lives in the x64 host,
