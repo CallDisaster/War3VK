@@ -12,7 +12,7 @@ import zipfile
 from package_v122_release_candidate import identity, pe_tables, create_text
 from release_v122_package_audit import _pe_identity
 
-VERSION = '1.31.03'
+VERSION = '1.31.04'
 # Since 1.30 the player package carries the 64-bit renderer: with WarVK/x64 beside
 # d3d9.dll the product starts it by itself (src/d3d9/war3/platform/war3_proxy_auto.cpp).
 X64 = 'WarVK/x64'
@@ -31,16 +31,12 @@ PLAYER_SOURCES = {
     'WarVK_UnlockD3D9.cmd': 'tools/player/WarVK_UnlockD3D9.cmd',
     'WarVK_EvidenceStart.cmd': 'tools/player/WarVK_EvidenceStart.cmd',
 }
-# 1.31.03 ships the front of 1.31.02 as it is: none of its sources changed (the new water
-# settings travel in the diagnostics block, which the front does not read).
-# The x86 front end of the renderer for 1.31.02, built 2026-12-19 from 562b1bc with the
-# factory-clear gate's command. It replaces the 1.31.01 file (6FFA9418...EB57B): the
-# front now delivers a lost host from TestCooperativeLevel, Reset and a Present that
-# answered D3DERR_DEVICELOST (4753ac1), and the Lighting record grew by one word,
-# Shadows.PcssSoftness (562b1bc, 492 -> 496 bytes), so this front, the x86 d3d9.dll and
-# the x64 host must ship together. The front includes no version file; a rebuild from
-# the same source differs only in the PE time stamp. Digest of the unstripped file.
-FRONT_SHA256 = 'F2AA2CA1764CDDAE8FFE98FAD6C0184D9AFDF1B2ECA3E3F3F38806C407A6718A'
+# The x86 front end of the renderer for 1.31.04, built 2026-12-29 from f8a0269 with the
+# factory-clear gate's command. It replaces the file of 1.31.02 and 1.31.03 (F2AA2CA1...A6718A):
+# the reply to Initialize, which waits for the graphics driver, may take 25 s instead of 5 s.
+# The records are unchanged. The front includes no version file; a rebuild from the same
+# source differs only in the PE time stamp. Digest of the unstripped file.
+FRONT_SHA256 = '2DC00DEF2B7862082B138CDEB72E4A65A8D449D01BA20C4DB8FCDC45CB814598'
 # The host is built from the frozen source by AutoTest/run_render_host_candidate_build.py.
 HOST_TARGET = 'tools/render_host/dxvk_core/warvk-d3d9-host-dev.exe'
 LLVM_TOOLS = Path('E:/Dev/Toolchains/warvk-rh0-llvm-mingw-20260616/portable/'
@@ -162,7 +158,7 @@ def package(root, build, out, manifest_name, front, host_receipt):
             if identity(root / name) != expected:
                 raise ValueError('Runtime source not represented by build: ' + name)
     if identity(Path(front))['sha256'] != FRONT_SHA256:
-        raise ValueError('Front end is not the frozen 1.31.02/1.31.03 file')
+        raise ValueError('Front end is not the frozen 1.31.04 file')
     host_build = json.loads(Path(host_receipt).read_text(encoding='utf-8'))
     host_dir = Path(host_build.get('build', '')).resolve()
     if not (host_build.get('ok') is True and host_build.get('sourcesPreserved') is True
@@ -257,7 +253,7 @@ if __name__ == '__main__':
     parser.add_argument('--build-root', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--manifest', default='source-release-1.json')
-    parser.add_argument('--front', type=Path, required=True, help='the frozen 1.31.02/1.31.03 warvk-d3d9-front.dll (unstripped)')
+    parser.add_argument('--front', type=Path, required=True, help='the frozen 1.31.04 warvk-d3d9-front.dll (unstripped)')
     parser.add_argument('--host-receipt', type=Path, required=True,
                         help='receipt.json of run_render_host_candidate_build.py run in the frozen source')
     args = parser.parse_args()

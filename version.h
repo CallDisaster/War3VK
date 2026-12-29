@@ -1,3 +1,3 @@
 #pragma once
 
-#define DXVK_VERSION "1.31.03"
+#define DXVK_VERSION "1.31.04"

@@ -1,10 +1,18 @@
-# WarVK 1.31.03
+# WarVK 1.31.04
 
 [简体中文](README_CN.md) · [Changelog](CHANGELOG.md) · [Map-author API](WarVK/README.md) · [Downloads](https://github.com/CallDisaster/War3VK/releases/latest)
 
 WarVK enhances **Warcraft III 1.27a (32-bit)** using a DXVK-derived D3D9-to-Vulkan backend. It adds directional/point shadows, volumetric lighting, local fog, post-processing, diagnostics and a bounded JASS API, without changing map gameplay. Since 1.30 the Vulkan renderer runs in a separate 64-bit process by default, which gives the game's own 32-bit address space about 500 MiB back.
 
-## Changes in 1.31.03
+## Changes in 1.31.04
+
+- **A unit that walks out of the picture no longer takes its shadow along at once.** While the shadow still falls into the picture it keeps moving with the unit, and goes when it leaves the picture itself. Units, buildings, items, effects and trees, in both rendering modes; "保留画面外单位的影子" in the Ctrl+F1 panel switches it off (`Shadows.FromOutsideView`).
+- **Shadows stay when the camera is raised.** Three causes, each enough to lose every shadow, are fixed: a fixed range, too many casters, and the single-process mode running out of shadow memory. The last one also makes that mode faster in ordinary views (202 → 275 fps on Sunken City at the default camera).
+- **Low cameras are faster (64-bit rendering).** Ground and doodads completely hidden behind walls, hills or buildings are no longer drawn: 39 → 62 fps on Sunken City at a 2° pitch. "不画被挡住的物体" in the panel (`Performance.OcclusionCulling`).
+- **Protection against torn models is now four times the game's size by default**, and the panel offers 1 to 16 times with the memory it takes; needs a restart of the game (`Performance.BonePool`).
+- **Fixes.** On a busy machine 64-bit rendering could quit right after the start; 1.27b was taken for 1.27a. See the [changelog](CHANGELOG.md).
+
+### Earlier in 1.31.03
 
 - **Models no longer tear when there are very many units.** 1.27a keeps the bones of everything in a frame in one ring of 30,000 matrices; about 680 footmen in view fill it, and black spikes cross the screen while units go missing. It now holds 60,000, in both the single-process and the 64-bit mode.
 - **Models are mirrored in the water (64-bit rendering, on by default on discrete GPUs).** Ships, units, flyers, buildings, the trees on the bank and the cliffs. The 模型倒影 slider under 水面 in the Ctrl+F1 panel sets how much, 0 switches it off (`Water.ModelReflection` in `settings.ini`).
