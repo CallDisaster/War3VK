@@ -6,8 +6,9 @@
 #include "war3/core/war3_runtime_profile.h"
 #ifdef _WIN64
 #include "war3/effects/war3_shadow_scene.h"
-#endif
+#else
 #include "war3/game/war3_offscreen_shadows.h"
+#endif
 #include "war3/gpu_skin/war3_gpu_skin_compute.h"
 #include "war3/hooks/war3_hook_widget_identity.h"
 #include "war3/render/war3_render_objects.h"
@@ -10724,6 +10725,7 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
   Vector4 finalLightColor = sunCycle.color;
   float finalShadowStrength = sunCycle.shadowStrength;
   const Vector4 receiverShadowTint = sunCycle.shadowTint;
+#ifndef _WIN64 // the proxy tells its own process
   {
     // The game keeps what stands outside the view but shades something in it.
     const float direction[3] = {finalLightDir.x, finalLightDir.y, finalLightDir.z};
@@ -10731,6 +10733,7 @@ void War3ShadowReceiverPass::Run(const Rc<DxvkCommandList> &ctx,
         direction, shadowSettings.pointLightsEnabled && shadowSettings.pointShadowEnabled &&
             shadowSettings.pointShadowMaxLights > 0);
   }
+#endif
 
   mutableSettings.dayNight.renderTimeHours = sunCycle.renderTimeHours;
 
