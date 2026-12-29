@@ -19,7 +19,7 @@
 - 238fcd3“A crowd keeps its shadows in the single process”：验收时发现，单进程下 1,500 个单位、开着“保留画面外单位的影子”时整屏没有
   影子。每帧工作量上限把“留住的整个顶点环”当成了每次绘制的顶点数；现在按实际用到的算，被拒掉时日志写明原因
   （`docs/SHADOW_RANGE_AND_BUDGET.md` 第 3 节）。
-- “The command stream thread never waits for the game's”：同一场验收里发现的死锁，1.21.00 起就有。单进程下游戏线程画世界时一直拿着
+- 6601b11“The command stream thread never waits for the game's”：同一场验收里发现的死锁，1.21.00 起就有。单进程下游戏线程画世界时一直拿着
   “当前设备”的锁（`s_activePublicationMutex`），画到一半会等命令流线程腾出上传内存（`ThrottleAllocation`）；命令流线程每帧写飞行
   记录时（`RecordGpuFlightFrame`）也要拿同一把锁。两边互相等，进程零 CPU、不再响应。现在命令流线程用单独的一把小锁读那几个原子量
   （`QueryActiveDeviceDiagnostics`），`test_execution_services_static.py` 不许它再碰前一把。
