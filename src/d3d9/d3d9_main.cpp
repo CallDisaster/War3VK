@@ -124,6 +124,11 @@ DWORD WINAPI WarVkDirectLoadBootstrapThread(LPVOID) {
     ::Sleep(50);
   }
 
+  if (gameBase != 0 && !dxvk::IsWar3GameSupported(gameBase)) {
+    AppendWarVkBootstrapMarker("other-game-version", "direct-load");
+    return 0;
+  }
+
   if (gameBase != 0) {
     AppendWarVkBootstrapMarker("activate-runtime-begin", "direct-load");
     dxvk::TryInstallShadowHooksEarly(gameBase, "DirectLoadBootstrap_PreActivate");

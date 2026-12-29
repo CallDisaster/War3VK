@@ -29,6 +29,7 @@
 #include "war3/japi/war3_japi_v1.h"
 #include "war3/hooks/war3_hook_jass.h"
 #include "war3/hooks/war3_hook_address_book.h"
+#include "war3/core/war3_game_identity.h"
 #include "war3/hooks/war3_hook_lifecycle.h"
 #include "war3/hooks/war3_hook_render.h"
 #include "war3/hooks/war3_hook_shadow.h"
@@ -461,9 +462,22 @@ bool ValidateGameModule(uintptr_t gameBase, ModuleInfo &gameInfo,
   }
 
   if (!forceHooks) {
-    if (!haveVer || ver.major != 1 || ver.minor != 27) {
+    war3::GameIdentity identity = {gameInfo.timestamp, gameInfo.size, {}};
+    if (haveVer) {
+      identity.version[0] = ver.major;
+      identity.version[1] = ver.minor;
+      identity.version[2] = ver.patch;
+      identity.version[3] = ver.build;
+    }
+    if (!war3::IsGame127a(identity)) {
+      static std::atomic<bool> s_told{false};
+      if (!s_told.exchange(true, std::memory_order_relaxed))
+        Logger::warn(str::format(
+            "WarVK: Game.dll ", ver.major, ".", ver.minor, ".", ver.patch, ".",
+            ver.build, " is not 1.27a (1.27.0.52240): it is only drawn through"
+            " Vulkan, without shadows, effects or script commands"));
       war3dbg::Print(
-          "DXVK War3Hook: 当前 Game.dll 非 1.27.x 或版本未知，已跳过 "
+          "DXVK War3Hook: 当前 Game.dll 不是 1.27a 或版本未知，已跳过 "
           "Hook（仅使用 DXVK）。如确认偏移已适配可设置 "
           "DXVK_WAR3_FORCE_HOOKS=1\n");
       return false;
@@ -661,6 +675,12 @@ void ActivateWar3Runtime(uintptr_t gameBase, const char *source) {
                  Ms(tJass - tPre).count(), Ms(tNet - tJass).count(),
                  Ms(tFull - tNet).count(), Ms(tHook - tFull).count(),
                  Ms(tHook - tStart).count());
+}
+
+bool IsWar3GameSupported(uintptr_t gameBase) {
+  ModuleInfo gameInfo = {};
+  bool forceHooks = false;
+  return ValidateGameModule(gameBase, gameInfo, forceHooks);
 }
 
 void TryInstallShadowHooksEarly(uintptr_t gameBase, const char *source) {

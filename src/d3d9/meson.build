@@ -760,6 +760,10 @@ war3_water_flow_test = executable('war3_water_flow_test', 'war3/render/tests/war
   include_directories : [ dxvk_include_path ], install : false)
 test('war3_water_flow', war3_water_flow_test, timeout : 30)
 
+war3_game_identity_test = executable('war3_game_identity_test', 'war3/core/tests/war3_game_identity_test.cpp',
+  include_directories : [ dxvk_include_path ], install : false)
+test('war3_game_identity', war3_game_identity_test, timeout : 30)
+
 war3_occlusion_view_test = executable('war3_occlusion_view_test', 'war3/platform/tests/war3_occlusion_view_test.cpp',
   include_directories : [ dxvk_include_path ], install : false)
 test('war3_occlusion_view', war3_occlusion_view_test, timeout : 90)

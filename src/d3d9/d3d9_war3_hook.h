@@ -192,6 +192,9 @@ void ObserveWar3MainRunnerComplete();
  */
 void TryInstallShadowHooksEarly(uintptr_t gameBase, const char *source);
 
+/** The loaded Game.dll is the one WarVK's addresses belong to (1.27a). */
+bool IsWar3GameSupported(uintptr_t gameBase);
+
 // Phase 7.89：shadow 数据层 producer 在退出地图后的门控标志。
 // 定义在 d3d9_war3_hook.cpp（namespace dxvk 内）。退出地图时置 false，进入地图时置 true。
 extern std::atomic<bool> g_war3_runtime_activated;
