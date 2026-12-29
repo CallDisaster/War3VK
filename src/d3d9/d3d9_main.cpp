@@ -4,6 +4,7 @@
 #include "d3d9_interface.h"
 #include "d3d9_shader_validator.h"
 #include "war3/hooks/war3_hook_jass.h"
+#include "war3/platform/war3_editor_d3d9.h"
 #include "war3/platform/war3_native_device_resolver.h"
 #include "war3/platform/war3_proxy_mode.h"
 #include "war3/platform/war3_startup_error.h"
@@ -219,6 +220,12 @@ DLLEXPORT IDirect3D9 *__stdcall Direct3DCreate9(UINT nSDKVersion) {
   const uint32_t ordinal =
       g_d3d9CreateTraceOrdinal.fetch_add(1u, std::memory_order_relaxed) + 1u;
   TraceD3D9Create("entry", ordinal);
+  if (IDirect3D9 *windows = nullptr;
+      dxvk::war3::editor::CreateFromWindows(nSDKVersion, windows)) {
+    TraceD3D9Create("return-editor", ordinal, windows,
+                    windows ? S_OK : D3DERR_NOTAVAILABLE);
+    return windows;
+  }
   if (dxvk::war3::proxy::Requested()) {
     // Proxy mode (war3_proxy_mode.h): the front end's factory, no in-process
     // device. A front end that cannot be loaded fails the call; an explicit
@@ -241,6 +248,9 @@ DLLEXPORT IDirect3D9 *__stdcall Direct3DCreate9(UINT nSDKVersion) {
 
 DLLEXPORT HRESULT __stdcall Direct3DCreate9Ex(UINT nSDKVersion,
                                               IDirect3D9Ex **ppDirect3D9Ex) {
+  if (HRESULT windows = S_OK; dxvk::war3::editor::CreateExFromWindows(
+          nSDKVersion, ppDirect3D9Ex, windows))
+    return windows;
   if (dxvk::war3::proxy::Requested()) {
     // The front end has no Ex interface; the game does not ask for one.
     if (ppDirect3D9Ex)

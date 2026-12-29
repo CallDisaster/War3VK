@@ -140,6 +140,7 @@ d3d9_src = [
   'war3/platform/war3_runtime_bootstrap.cpp',
   'war3/platform/war3_gpu_requirements.cpp',
   'war3/platform/war3_player_notice.cpp',
+  'war3/platform/war3_editor_d3d9.cpp',
   'war3/platform/war3_startup_error.cpp',
   'war3/platform/war3_vram_preset.cpp',
   'war3/platform/war3_player_settings.cpp',
@@ -764,6 +765,11 @@ test('war3_water_flow', war3_water_flow_test, timeout : 30)
 war3_game_identity_test = executable('war3_game_identity_test', 'war3/core/tests/war3_game_identity_test.cpp',
   include_directories : [ dxvk_include_path ], install : false)
 test('war3_game_identity', war3_game_identity_test, timeout : 30)
+
+war3_editor_d3d9_test = executable('war3_editor_d3d9_test',
+  ['war3/platform/tests/war3_editor_d3d9_test.cpp', 'war3/platform/war3_editor_d3d9.cpp'],
+  dependencies : [ util_dep ], include_directories : [ dxvk_include_path ], install : false)
+test('war3_editor_d3d9', war3_editor_d3d9_test, timeout : 30)
 
 war3_shadow_sweep_test = executable('war3_shadow_sweep_test', 'war3/game/tests/war3_shadow_sweep_test.cpp',
   include_directories : [ dxvk_include_path ], install : false)
