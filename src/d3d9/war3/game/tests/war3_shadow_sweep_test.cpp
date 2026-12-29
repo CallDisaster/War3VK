@@ -166,6 +166,80 @@ int main() {
   }
   check(hits > 1000 && kept > 1000 && kept < plain, "hills: some are kept, fewer than for the lowest valley");
   check(!lost, "hills: none is missed");
+  // Boxes: every point of the box, followed along the light down to a height
+  // where something may be shaded, is found.
+  int boxHits = 0, boxKept = 0, boxLost = 0, boxLoose = 0;
+  for (int i = 0; i < 20000; ++i) {
+    if (!sun.set(turn(random), turn(random), -0.15f - unit(random)))
+      continue;
+    float low[3] = {place(random), place(random), height(random)}, high[3];
+    for (int a = 0; a < 3; ++a)
+      high[a] = low[a] + size(random) * (a == 2 ? 6.0f : 3.0f);
+    const Volume volume{boxPlanes};
+    const bool answer = ShadowReaches(volume, sun, low, high, hills);
+    boxKept += answer;
+    bool any = false;
+    for (int k = 0; k < (answer ? 600 : 60); ++k) {
+      // Down to a height just over the ground of some square.
+      const float ground = heights[int(unit(random) * 4.99f)][int(unit(random) * 5.99f)];
+      if (!std::isfinite(ground))
+        continue;
+      const float q[3] = {low[0] + unit(random) * (high[0] - low[0]), low[1] + unit(random) * (high[1] - low[1]), low[2] + (k & 1 ? 1.0f : unit(random)) * (high[2] - low[2])};
+      const float s = (q[2] - ground - unit(random) * (100.0f + Standing)) / -sun.z;
+      if (s < 0.0f)
+        continue;
+      const float p[3] = {q[0] + sun.x * s, q[1] + sun.y * s, q[2] + sun.z * s};
+      const int c = int(std::floor((p[0] + 1536.0f) / 512.0f)), row = int(std::floor((p[1] + 1280.0f) / 512.0f));
+      if (c < 0 || c > 5 || row < 0 || row > 4 || !(p[2] >= heights[row][c] && p[2] <= heights[row][c] + 100.0f + Standing) || !volume.touches(p, 0.0f))
+        continue;
+      any = true;
+      ++boxHits;
+      boxLost += !answer;
+    }
+    boxLoose += answer && !any;
+  }
+  check(boxHits > 1000 && boxKept > 1000, "boxes: some are kept");
+  check(!boxLost, "boxes: none is missed");
+  { // On flat ground few are kept without a reason: those that pass a corner of
+    // the view at a slant, as only its own planes are asked.
+    int kept = 0, loose = 0;
+    static Ground flat;
+    flat.everywhere(0.0f, 0.0f);
+    for (int i = 0; i < 20000; ++i) {
+      if (!sun.set(turn(random), turn(random), -0.15f - unit(random)))
+        continue;
+      const float low[3] = {place(random), place(random), 0.0f};
+      const float high[3] = {low[0] + 3.0f * size(random), low[1] + 3.0f * size(random), 6.0f * size(random)};
+      const Volume volume{boxPlanes};
+      if (!ShadowReaches(volume, sun, low, high, flat))
+        continue;
+      ++kept;
+      bool near = false;
+      for (int k = 0; k < 400 && !near; ++k) {
+        const float q[3] = {low[0] + unit(random) * (high[0] - low[0]), low[1] + unit(random) * (high[1] - low[1]), (k & 1 ? 1.0f : unit(random)) * high[2]};
+        const float s = std::max(q[2] - (k & 2 ? 0.0f : unit(random) * Standing), 0.0f) / -sun.z;
+        const float p[3] = {q[0] + sun.x * s, q[1] + sun.y * s, q[2] + sun.z * s};
+        near = volume.touches(p, 60.0f);
+      }
+      loose += !near;
+    }
+    check(kept > 1000 && loose < kept / 5, "boxes: on flat ground most are kept for a reason");
+    std::printf("boxes on flat ground: %d kept, %d without a reason\n", kept, loose);
+  }
+  {
+    const float low[3] = {-900.0f, -50.0f, 0.0f}, high[3] = {-800.0f, 50.0f, 500.0f};
+    Ground flat;
+    flat.everywhere(0.0f, 0.0f);
+    const Volume volume{boxPlanes};
+    check(sun.set(1.0f, 0.0f, -1.0f) && ShadowReaches(volume, sun, low, high, flat), "500 high, 300 away, 45 degrees");
+    const float lower[3] = {-800.0f, 50.0f, 280.0f};
+    check(!ShadowReaches(volume, sun, low, lower, flat), "280 high falls short");
+    check(sun.set(-1.0f, 0.0f, -1.0f) && !ShadowReaches(volume, sun, low, high, flat), "the sun behind the view");
+    check(!volume.touches(low, high), "the box is outside");
+    const float across[3] = {-499.0f, 50.0f, 500.0f};
+    check(volume.touches(low, across), "a box across the edge");
+  }
+  std::printf("boxes: %d of 20000 kept, %d of them without a sample, %d points\n", boxKept, boxLoose, boxHits);
   check(!hills.set([](uint32_t i, float& x, float& y, float& low, float& high) {
     x = 40000.0f * float(i);
     y = low = high = 0.0f;

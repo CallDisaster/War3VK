@@ -8,7 +8,8 @@ namespace dxvk::war3::game {
 // stands inside the camera's view. So the shadow of a unit vanished the moment
 // the unit itself left the picture. Here units, buildings, items and effects
 // just outside stay in the game's drawing list for as long as their shadow
-// falls into the view (war3_shadow_sweep.h).
+// falls into the view (war3_shadow_sweep.h). So do decorations, which the game
+// keeps apart.
 //
 // For the rest of the game they are still out of view: the answer that switches
 // health bars, highlights and "seen" marks does not change. Only the list of
@@ -25,6 +26,9 @@ struct OffscreenShadowStatus {
   uint64_t kept = 0;     // of them drawn for their shadow
   uint64_t passed = 0;   // looked at only because of the larger rectangle, and left alone
   uint64_t micros = 0;   // in all of the game's gathering in these, the drawing not included
+  uint64_t doodadsTested = 0; // decorations that are not in the game's list
+  uint64_t doodadsKept = 0;   // of them drawn for their shadow
+  uint64_t doodadMicros = 0;
 };
 
 // Once per process. Refuses any other Game.dll.

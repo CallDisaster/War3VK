@@ -28,6 +28,20 @@ struct Volume {
     }
     return true;
   }
+  bool touches(const float low[3], const float high[3]) const {
+    for (int i = 0; i < 6; ++i)
+      if (nearest(i, low, high) > 0.0f)
+        return false;
+    return true;
+  }
+  // Of the corners of a box, how far the one deepest inside is before plane i.
+  float nearest(int i, const float low[3], const float high[3]) const {
+    const float* p = planes + 4 * i;
+    float at = p[3];
+    for (int a = 0; a < 3; ++a)
+      at += p[a] * (p[a] > 0.0f ? low[a] : high[a]);
+    return at;
+  }
 };
 
 // From the sun, of any length; false when no shadow falls to the ground.
@@ -198,6 +212,53 @@ inline bool ShadowReaches(const Volume& volume, const Sun& sun, const float at[3
   return crosses(whole, from) || crosses(to, whole);
 }
 
+// The same for an upright box, the space of a decoration. At a height below its
+// top its shadow is its own rectangle, drawn out along the light's way from
+// there: what it covers grows evenly with the way down.
+inline bool ShadowReaches(const Volume& volume, const Sun& sun, const float low[3], const float high[3], const Ground& ground) {
+  const float top = high[2];
+  if (!sun.shines() || !(top > ground.lowest) || !(low[0] <= high[0] && low[1] <= high[1] && low[2] <= top))
+    return false;
+  const float flat = std::sqrt(sun.x * sun.x + sun.y * sun.y);
+  const float slope = std::min(flat / -sun.z, MaxReach / (top - ground.lowest));
+  const float sx = flat > 1.0e-6f ? sun.x / flat * slope : 0.0f, sy = flat > 1.0e-6f ? sun.y / flat * slope : 0.0f;
+  float from = ground.lowest, to = top;
+  for (int turn = 0; turn < 4; ++turn) {
+    const float dx = sx * (top - from), dy = sy * (top - from);
+    float lower, upper;
+    if (!ground.under(low[0] + std::min(dx, 0.0f), low[1] + std::min(dy, 0.0f), high[0] + std::max(dx, 0.0f),
+            high[1] + std::max(dy, 0.0f), lower, upper))
+      return false;
+    if (!(top > lower))
+      return false;
+    upper = std::max(std::min(upper + Standing, top), lower);
+    const bool settled = lower <= from + 1.0f && upper >= to - 1.0f;
+    from = std::max(from, lower);
+    to = std::max(std::min(to, upper), from);
+    if (settled)
+      break;
+  }
+  float first = 0.0f, last = 1.0f; // of the way from `to` down to `from`
+  for (int i = 0; i < 6; ++i) {
+    const float* p = volume.planes + 4 * i;
+    const float ahead = std::min(p[0] * sx + p[1] * sy, 0.0f);
+    const auto before = [&](float height) {
+      const float a[3] = {low[0], low[1], height}, b[3] = {high[0], high[1], height};
+      return volume.nearest(i, a, b) + ahead * (top - height);
+    };
+    const float above = before(to), below = before(from);
+    if (!std::isfinite(above) || !std::isfinite(below) || (above > 0.0f && below > 0.0f))
+      return false;
+    if (above > 0.0f)
+      first = std::max(first, above / (above - below));
+    else if (below > 0.0f)
+      last = std::min(last, above / (above - below));
+    if (first > last)
+      return false;
+  }
+  return true;
+}
+
 // The game looks for units on a rectangle of the ground: lowest y, lowest x,
 // highest y, highest x (Game.dll 361D00). Grown to where casters up to `height`
 // over the ground may stand whose shadow falls into it.
@@ -239,7 +300,7 @@ struct Visited {
   bool root = false;
   bool rootPassed = false; // of an attached one: its root was passed over
   bool inView = false;     // the rest is asked of roots only
-  bool shades = false;     // its shadow reaches the view
+  bool shades = false;     // its shadow, or it itself at its true size, reaches the view
   bool inGameRect = false; // on the rectangle the game itself would look at
   bool moves = false;      // its visit runs parts of its own that may move it
 };

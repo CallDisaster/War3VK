@@ -14,8 +14,9 @@ Neither knows about shadows. The host never sees the unit, so nothing there can 
 
 ## What we do (`src/d3d9/war3/game/war3_offscreen_shadows.cpp`)
 
-* While the game gathers, the rectangle is grown toward the sun (casters up to 600 high, at most 2560 further) and to
-  the point lights that throw shadows into the view. It is put back before the game goes on.
+* While the game gathers, the rectangle is grown toward the sun (for casters 600 high, or as high as the highest one met
+  in this world; at most 2560 further), by what the largest one reaches from its place, and to the point lights that
+  throw shadows into the view. It is put back before the game goes on.
 * For a sprite whose sphere is outside the view, the shadow of that sphere is laid on the ground in view
   (`war3_shadow_sweep.h`): an ellipse, between the lowest and the highest ground of the sectors it crosses and 150
   above for what stands there. If it touches the view the sprite is updated and listed like a visible one. If it does
@@ -25,8 +26,32 @@ Neither knows about shadows. The host never sees the unit, so nothing there can 
   on its owner, not on the map, and goes the way of its root.
 * The answer "this unit is visible" stays no, so health bars, highlights and the like do not change.
 
-Units, buildings, items, effects and destructibles (trees) all take this way. Decorations (doodads) have a list of their
-own (`Game.dll+75DDF0`) and are as before.
+Units, buildings, items, effects and destructibles (trees) all take this way.
+
+### Size
+
+The game asks for the sphere of the model at its plain size. `SetUnitScale` and the size from the object data are kept
+apart from the matrix (`sprite+0xE8`, or `+0x94` in the small kind) and only enter it when the model is posed
+(`182502`, `182270`), after that test. So a building drawn three times as large vanishes, shadow and all, while a good
+part of it is still in the picture. We ask with the size that is drawn: such a thing stays, and so does its shadow.
+
+### Decorations
+
+Decorations (doodads) have a list of their own (`Game.dll+75DDF0`), made right after the units for the same view. Behind
+it (`76EFDA`) we add those that stand outside and whose shadow reaches the view:
+
+* The squares of 512 in which the game registers them are walked on the rectangle of the view, grown as above.
+* A decoration counts as the upright box of its true geometry (`war3_doodad_box.h`, shared with the occlusion culling),
+  or the size its record states while its model is not loaded. The shadow of a box is its rectangle drawn out along the
+  light's way (`ShadowReaches` for boxes).
+* One that is in the view and not in the list was left out on purpose, by the game or by the occlusion culling, and stays
+  out; unless only its stated size is outside, then it is listed: that is a model that says it is smaller than it is.
+* The mark "in view" of its record (`+0x84`, 1) stays off, so nothing outside the view can be picked by the mouse.
+
+### Not covered
+
+The ground itself, cliffs and hills, is listed in sectors (`721B70`), only those in the view. The shadow of a cliff outside
+still leaves with its sector.
 
 The sun is the one the shadow pass resolved last (`PublishShadowLight`). Without shadows, or a second without a shadow
 pass, the game's own choice stands. Nothing of this reaches the synchronised state of the game: the list belongs to
@@ -62,6 +87,18 @@ closed, auras stood still, others were not to be seen at all. Near the middle of
 Seen with 24 stock effects on units at a start place of Lost Temple, in both rendering modes; all of them are right with
 the fix. On a map with heroes, auras and creeps 173,978 sprites were passed over in 7,200 frames before the fix, 328
 after it: nearly all had been attached effects. The gathering takes 0.80 instead of 0.73 ms there.
+
+## The gaps of 1.31.04: decorations, and buildings drawn larger
+
+A player's pictures showed a cathedral whose shadow vanished while a tower beside it kept its own. Two causes, both
+reproduced on Echo Isles with the sun low in the west: a cathedral placed as a decoration had no shadow at all as soon as
+it stood outside (the list of decorations was not covered), and a castle of three times its size lost its shadow in one
+step while it still covered a quarter of the picture's width (the scale, see "Size"). With the fix both shadows stay
+and slide out with the camera, in both rendering modes. Which of the two the player's map has is not known.
+
+The start places of Lost Temple, the whole option switched every 300 frames within one run: +0.35 ms per frame in 64-bit (median of 5
+pairs), +1.0 ms in the single process (median of 3 pairs, 0.2 to 2.3 by place). 477 decorations a frame are asked, 7 of
+them kept, in 0.12 ms.
 
 ## Switches
 
