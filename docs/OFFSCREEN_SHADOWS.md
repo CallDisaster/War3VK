@@ -39,6 +39,12 @@ eighth frame from the game (`370D50`): it moves an eighth faster while nobody se
 | 800 footmen around the view | 2.5 / 2.7 ms | 2.8 / 3.3 ms |
 | 1,500 units, tightly packed, camera at 1650 | 13.1 ms | 15.7 ms |
 | enemies in the fog of war at the edge | 0 pixels differ | |
+| the four start places of Lost Temple, trees all around, 64-bit | 2.3-3.7 ms | +0.2 ms (median of 27 pairs) |
+| the same, single process | 3.2-5.6 ms | +1.4 ms (median of 14 pairs) |
+
+In the single process a kept tree costs what a tree in the picture costs: about 20 microseconds of the game's thread, nearly
+half of it system calls that ask whether an address may be read (`IsReadableRangeFast`, `SafeCopy`; the widget's magic, its
+type, the matrix, the mesh). They are older than this option and paid for every draw.
 
 A first version swept the sphere down to the lowest valley in view; it kept far more and cost 8.8 ms in the army scene.
 
