@@ -19,7 +19,10 @@ Neither knows about shadows. The host never sees the unit, so nothing there can 
 * For a sprite whose sphere is outside the view, the shadow of that sphere is laid on the ground in view
   (`war3_shadow_sweep.h`): an ellipse, between the lowest and the highest ground of the sectors it crosses and 150
   above for what stands there. If it touches the view the sprite is updated and listed like a visible one. If it does
-  not and the sprite came in only because of the larger rectangle, it is passed over without being updated.
+  not and the sprite came in only because of the larger rectangle, it is passed over without being updated. One that has
+  parts which may move it while it is visited (`sprite+0x1C`) is never passed over.
+* Only the root of a sprite tree is judged so. What hangs on it (auras, buffs, `AddSpecialEffectTarget`) keeps its place
+  on its owner, not on the map, and goes the way of its root.
 * The answer "this unit is visible" stays no, so health bars, highlights and the like do not change.
 
 Units, buildings, items, effects and destructibles (trees) all take this way. Decorations (doodads) have a list of their
@@ -47,6 +50,18 @@ half of it system calls that ask whether an address may be read (`IsReadableRang
 type, the matrix, the mesh). They are older than this option and paid for every draw.
 
 A first version swept the sphere down to the lowest valley in view; it kept far more and cost 8.8 ms in the army scene.
+
+## The fault of 1.31.04: spell effects that stop half way
+
+Players reported effects missing or incomplete. 1.31.04 judged attached effects by their own position as well. That
+position is on the owner, near (0, 0, 0), so to the check they all stood in the middle of the map. With the camera
+anywhere else they were "outside, no shadow in the view" and were passed over without their update, and the update is
+what picks the animation and moves it on. They stayed in the first moments of their birth animation: a mana shield never
+closed, auras stood still, others were not to be seen at all. Near the middle of the map everything looked right.
+
+Seen with 24 stock effects on units at a start place of Lost Temple, in both rendering modes; all of them are right with
+the fix. On a map with heroes, auras and creeps 173,978 sprites were passed over in 7,200 frames before the fix, 328
+after it: nearly all had been attached effects. The gathering takes 0.80 instead of 0.73 ms there.
 
 ## Switches
 

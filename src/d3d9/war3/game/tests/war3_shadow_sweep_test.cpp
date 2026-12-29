@@ -28,6 +28,16 @@ bool reaches(const Sun& sun, float x, float y, float z, float r, float floor = 0
 } // namespace
 
 int main() {
+  // What hangs on a unit is never judged by its place, whatever that seems to
+  // be: it goes the way of its root. (1.31.04 passed it over unless the middle
+  // of the map was in view, and spell effects stopped half way.)
+  for (int bits = 0; bits < 32; ++bits) {
+    const bool rootPassed = bits & 1, inView = bits & 2, shades = bits & 4, inRect = bits & 8, moves = bits & 16;
+    check(WayOf({false, rootPassed, inView, shades, inRect, moves}) == (rootPassed ? Visit::PassOver : Visit::AsGame), "attached");
+    check(WayOf({true, rootPassed, inView, shades, inRect, moves}) ==
+        (inView ? Visit::AsGame : shades ? Visit::Keep : inRect || moves ? Visit::AsGame : Visit::PassOver), "root");
+  }
+
   Sun sun;
   check(!sun.set(0.0f, 0.0f, 0.0f) && !sun.shines(), "no direction");
   check(!sun.set(1.0f, 0.0f, 0.2f) && !sun.shines(), "light from below");

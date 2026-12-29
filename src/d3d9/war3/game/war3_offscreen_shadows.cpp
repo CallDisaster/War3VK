@@ -109,6 +109,7 @@ struct Scope {
   bool active = false;
   bool armed = false; // the next sphere is that of a thing to keep
   bool kept = false;  // it was out of the view
+  const Byte* passed = nullptr; // the last root that was passed over
 } scope;
 
 // The ground the last view listed; without one, the lowest of the map.
@@ -144,6 +145,7 @@ void readGround(const Byte* world) {
 
 bool begin(Byte* world) {
   scope.active = scope.armed = false;
+  scope.passed = nullptr;
   scope.sun = {};
   scope.lights.clear();
   bool lights = false;
@@ -230,20 +232,34 @@ __attribute__((force_align_arg_pointer)) int __fastcall visit(Byte* sprite, Quer
   if (!scope.active || !sprite ||
       (query->list != scope.lists[0] && query->list != scope.lists[1] && query->list != scope.lists[2]))
     return visitNext(sprite, query);
-  float at[3], radius, scaled;
-  if (!sphereOf(sprite, at, radius, scaled))
-    return visitNext(sprite, query);
-  const sweep::Volume view{reinterpret_cast<const float*>(base + viewPlanes)};
-  if (!view.touches(at, radius)) {
-    ++status.tested;
-    if (!shades(view, at, scaled)) {
-      // Beyond the game's rectangle: it would not have come here either.
-      if (!sweep::InRect(scope.rect, at[0], at[1], RingMargin)) {
-        ++status.passed;
-        return 1;
-      }
+  sweep::Visited what;
+  what.root = sprite == query->root;
+  if (what.root) {
+    float at[3], radius, scaled;
+    if (!sphereOf(sprite, at, radius, scaled))
       return visitNext(sprite, query);
+    const sweep::Volume view{reinterpret_cast<const float*>(base + viewPlanes)};
+    what.inView = view.touches(at, radius);
+    if (!what.inView) {
+      ++status.tested;
+      what.shades = shades(view, at, scaled);
+      what.inGameRect = sweep::InRect(scope.rect, at[0], at[1], RingMargin);
+      what.moves = field<int32_t>(sprite, 0x1c) > 0; // 18F030 runs the list there
     }
+  } else {
+    what.rootPassed = scope.passed == query->root;
+  }
+  switch (sweep::WayOf(what)) {
+    case sweep::Visit::PassOver:
+      if (what.root) {
+        scope.passed = sprite;
+        ++status.passed;
+      }
+      return 1;
+    case sweep::Visit::AsGame:
+      return visitNext(sprite, query);
+    case sweep::Visit::Keep:
+      break;
   }
   // 0CB4A0 itself, but what is out of the view is listed without the answer
   // that it is visible. The update may move the sphere: its own test decides.
@@ -252,11 +268,10 @@ __attribute__((force_align_arg_pointer)) int __fastcall visit(Byte* sprite, Quer
   const int listed = reinterpret_cast<UpdateSprite>(base + updateSprite)(sprite, query->second, query->seconds, 0u);
   scope.armed = false;
   if (listed) {
-    const bool root = sprite == query->root;
-    if (root && !scope.kept)
+    if (!scope.kept)
       query->visible = 1u;
     status.kept += scope.kept ? 1u : 0u;
-    reinterpret_cast<ListAdd>(base + listAdd)(query->list, sprite, root ? query->owner : 0u);
+    reinterpret_cast<ListAdd>(base + listAdd)(query->list, sprite, query->owner);
   }
   return 1;
 }

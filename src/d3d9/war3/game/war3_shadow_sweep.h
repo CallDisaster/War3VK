@@ -224,4 +224,34 @@ inline bool InRect(const float rect[4], float x, float y, float margin) {
   return y >= rect[0] - margin && x >= rect[1] - margin && y <= rect[2] + margin && x <= rect[3] + margin;
 }
 
+// What becomes of a sprite the gathering comes to. The game walks trees: a unit
+// or an effect on the ground is a root, what a spell or a script attached to it
+// hangs below. An attached one keeps its place on its owner, near (0, 0, 0),
+// not on the map, and is drawn along with it: no question of where it stands
+// makes sense. Its own visit is what picks its animation and lets it fade in,
+// so it must never be missing while its root is there.
+enum class Visit {
+  AsGame,   // the game's own way
+  Keep,     // listed though it may be outside of the view
+  PassOver, // left alone; the game would not have come here
+};
+struct Visited {
+  bool root = false;
+  bool rootPassed = false; // of an attached one: its root was passed over
+  bool inView = false;     // the rest is asked of roots only
+  bool shades = false;     // its shadow reaches the view
+  bool inGameRect = false; // on the rectangle the game itself would look at
+  bool moves = false;      // its visit runs parts of its own that may move it
+};
+inline Visit WayOf(const Visited& v) {
+  if (!v.root)
+    return v.rootPassed ? Visit::PassOver : Visit::AsGame;
+  if (v.inView)
+    return Visit::AsGame;
+  if (v.shades)
+    return Visit::Keep;
+  // One that moves only while it is visited would never arrive if passed over.
+  return v.inGameRect || v.moves ? Visit::AsGame : Visit::PassOver;
+}
+
 } // namespace warvk::sweep
